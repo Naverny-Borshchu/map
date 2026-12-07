@@ -10,7 +10,7 @@ jest.mock('react-router-dom', () => require('react-router'));
 
 const GEO = {
   ua: { lon0: 20, lat1: 54, k: 0.66, s: 60, countries: [{ id: 'UKR', d: 'M0 0L10 0L10 10Z' }, { id: 'RUS', d: 'M20 0L30 0L30 10Z' }] },
-  world: [{ id: 'UKR', r: [[220, 440, 400, 440, 400, 520, 220, 520]] }, { id: 'RUS', r: [[400, 500, 600, 500, 600, 600, 400, 600]] }],
+  world: [{ id: 'UKR', r: [[220, 440, 380, 440, 380, 520, 220, 520]] }, { id: 'RUS', r: [[300, 500, 1900, 500, 1900, 750, 300, 750]] }],
 };
 const PIN = {
   id: '11111111-1111-1111-1111-111111111111', from_name: 'Полтава', from_lat: 49.59, from_lng: 34.55,
@@ -57,7 +57,13 @@ describe('Мапа памʼяті Борщу', () => {
     expect(screen.getByRole('heading', { name: 'Мапа памʼяті Борщу' })).toBeInTheDocument();
     expect(await screen.findByText('1 родина вже на мапі')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Постав Борщ своєї родини' })).toBeInTheDocument();
-    expect(await screen.findByText('Борщевий океан')).toBeInTheDocument();
+    // on the globe the words of the ocean lie along parallels through russia,
+    // in one line or, where russia is a narrow band, in two
+    // (copies of the words are drawn off the map too, to measure them)
+    fireEvent.click(screen.getByRole('button', { name: 'Світ' }));
+    await waitFor(() => expect(document.querySelectorAll('textPath').length).toBeGreaterThan(0));
+    const onPaths = [...document.querySelectorAll('textPath')].map((el) => el.textContent).join(' ');
+    expect(onPaths).toBe('Борщевий океан');
   });
 
   it('puts a family borshch on the map in three steps, with no sign-up', async () => {

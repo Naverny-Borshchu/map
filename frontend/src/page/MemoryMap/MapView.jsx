@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   RUSSIA_ID, projFlat, unprojFlat, projGlobe, unprojGlobe, greatCircle, cluster, inBorshchOcean, clipRingToGlobe,
+  oceanParallels, globeLabelPath, globeLabelTwoLines, flatLabelSpot,
 } from './geo';
 import style from './MemoryMap.module.scss';
 
@@ -29,14 +30,21 @@ const TOWNS = [
   ['Севастополь', 'Sevastopol', 44.6, 33.52], ['Маріуполь', 'Mariupol', 47.1, 37.55], ['Чернігів', 'Chernihiv', 51.5, 31.29],
   ['Ужгород', 'Uzhhorod', 48.62, 22.29], ['Запоріжжя', 'Zaporizhzhia', 47.84, 35.14],
 ];
-// where the words «Борщевий океан» may sit: inside the old russian shapes, the
-// nearest to Ukraine first; the first one wholly on the screen wins
-const OCEAN_LABELS = {
-  ua: [[51.9, 39.2], [53.6, 36.2], [50.6, 42.6], [55.4, 33.6], [55.5, 40.5]],
-  // on the globe the pins of Ukraine sit right under the first ones: go north
-  world: [[59.0, 44.0], [61.0, 50.0], [57.5, 52.0], [56.0, 40.0]],
-};
+// where the words «Борщевий океан» may sit on the flat map: places inside the
+// old russian shapes, the nearest to Ukraine first; the first one wholly on the
+// screen and in the ocean wins
+// (on the globe the words run along a parallel instead: geo.globeLabelPath)
+const OCEAN_SPOTS = [[51.9, 39.2], [51.0, 38.6], [53.6, 36.2], [52.8, 41.5], [50.6, 42.6], [55.4, 33.6], [54.5, 38.5],
+  [55.5, 40.5], [56.5, 36.0], [49.6, 44.8], [57.5, 40.0], [53.5, 45.0]];
+const OCEAN_FONT = 15;
+const OCEAN_GLOBE_SIZES = [18, 16, 14, 12.5, 11];
+const OCEAN_GLOBE_TILTS = [30, 45, 55, 65];
+// a guess only until the browser measures the words: Mak with its letter spacing
+// is about 0.78 of the size a letter (0.62 let the words spill over the border)
+const guessWidth = (words, fs) => words.length * fs * 0.78;
 const TAP_PX = 6;
+// a group of pins is drawn as a bubble that grows a little with the count
+const bubbleRadius = (n) => Math.min(22, 12 + Math.log2(n) * 2.5);
 
 // the whole of Ukraine, Crimea included, with a margin: fitted by width on a
 // tall phone and by height on a wide screen
@@ -61,10 +69,16 @@ export const MapView = ({
   const wrapRef = useRef(null);
   const [size, setSize] = useState({ w: 360, h: 480 });
   const [vb, setVb] = useState(null);
-  // Ukraine and Canada both in sight, Europe in the middle
-  const [rot, setRot] = useState([-12, 50]);
+  // Ukraine in the middle, Canada and the States over the North Atlantic on
+  // the left, and russia turned enough toward the reader for the ocean's words
+  // to lie along it (from -12 east it stood on the rim, too steep for them)
+  const [rot, setRot] = useState([20, 52]);
   const [scale, setScale] = useState(1.2);
   const drag = useRef(null);
+  // while a finger turns the globe or moves the map the words of the ocean
+  // step aside: finding their place on every frame would make it stutter on a
+  // phone; they come back where they fit once the finger lets go
+  const [turning, setTurning] = useState(false);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -158,6 +172,7 @@ export const MapView = ({
     if (!d.moved && Math.hypot(dx, dy) < TAP_PX) return;
     if (!d.moved) {
       d.moved = true;
+      setTurning(true);
       try { e.currentTarget.setPointerCapture(d.id); } catch (err) { /* old browser */ }
     }
     if (view === 'world') {
@@ -169,6 +184,7 @@ export const MapView = ({
   const onPointerUp = (e) => {
     const d = drag.current;
     drag.current = null;
+    setTurning(false);
     if (!d || d.moved) return;
     const target = e.target.closest ? e.target.closest('[data-pin],[data-cluster]') : null;
     if (target && !picking) return; // the pin's own handler selects it
@@ -236,13 +252,73 @@ export const MapView = ({
     return { lone, groups: cluster(rest, 30) };
   }, [pins, toScreen, size.w, size.h, selectedId]);
 
+  // which points of the parallels are ocean: once per map, not once per frame of a turn
+  const parallels = useMemo(() => (geo ? oceanParallels(geo.world) : []), [geo]);
+  const words = t('memory.ocean');
+  // the same words in two lines, for a globe where russia is a narrow band
+  const lines2 = useMemo(() => {
+    const w = words.split(' ');
+    return w.length > 1 ? [w.slice(0, -1).join(' '), w[w.length - 1]] : null;
+  }, [words]);
+  // the real widths at OCEAN_FONT (the words, then each of the two lines),
+  // measured once the font is in
+  const measureRefs = useRef([]);
+  const [measured, setMeasured] = useState([]);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const widths = measureRefs.current.map((el) => (el && typeof el.getComputedTextLength === 'function' ? el.getComputedTextLength() : 0));
+      if (widths.length && widths.every((x) => x > 0)) setMeasured(widths);
+    };
+    measure();
+    if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) document.fonts.ready.then(measure).catch(() => {});
+  }, [words, geo, view]);
+  const widthAt = useCallback((fs, which = 0) => {
+    const text = which === 0 ? words : lines2[which - 1];
+    return measured[which] ? (measured[which] * fs) / OCEAN_FONT : guessWidth(text, fs);
+  }, [measured, words, lines2]);
+  const oceanLabel = useMemo(() => {
+    if (!geo) return null;
+    const all = [...marks.lone, ...marks.groups];
+    // the marks as they are drawn: a pin (the chosen one bigger) or a group's bubble
+    const keepOff = [
+      ...marks.lone.map((p) => ({ x: p.x, y: p.y, pin: p.id === selectedId ? 1.35 : 1 })),
+      ...marks.groups.map((g) => (g.items.length === 1 ? { x: g.x, y: g.y, pin: 1 } : { x: g.x, y: g.y, r: bubbleRadius(g.items.length) })),
+    ];
+    const asPath = (pts) => `M${pts.map((q) => `${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join('L')}`;
+    if (turning) return null;
+    if (view === 'world') {
+      // level words first, as big as they fit; then the same in two lines; on
+      // a globe turned away from russia they climb with its body, up to 65
+      // degrees, never steeper (a parallel near the rim stands almost upright),
+      // and always read from left to right
+      const cache = {};
+      for (const maxTilt of OCEAN_GLOBE_TILTS) {
+        for (const fs of OCEAN_GLOBE_SIZES) {
+          // half a letter's height off every mark, and a little more
+          const opts = { marks: keepOff, clear: fs * 0.6 + 3, maxTilt, size, pad: fs * 0.6, fs, cache };
+          const path = globeLabelPath(parallels, rot, R, cx, cy, widthAt(fs) * 1.12, opts);
+          if (path) return { kind: 'path', ds: [asPath(path.points)], texts: [words], fs };
+          const two = lines2 && globeLabelTwoLines(parallels, rot, R, cx, cy, [widthAt(fs, 1) * 1.12, widthAt(fs, 2) * 1.12], fs, opts);
+          if (two) return { kind: 'path', ds: two.lines.map(asPath), texts: lines2, fs };
+        }
+      }
+      return null;
+    }
+    if (!vb) return null;
+    // a little smaller where the ocean shows only as a strip
+    for (const fs of [OCEAN_FONT, 13]) {
+      const spot = flatLabelSpot(OCEAN_SPOTS, toScreen, fromScreen, geo.world, size, widthAt(fs) + 8, fs, all);
+      if (spot) return { kind: 'spot', x: spot[0], y: spot[1], fs };
+    }
+    return null;
+  }, [geo, view, turning, parallels, rot, R, cx, cy, widthAt, words, lines2, marks, selectedId, vb, toScreen, fromScreen, size]);
+
   if (!geo || (view === 'ua' && !vb)) {
     return <div ref={wrapRef} className={style.mapBox} />;
   }
 
   const k = view === 'ua' ? vb[2] / size.w : 1;
   const transform = view === 'ua' ? `translate(${-vb[0] / k} ${-vb[1] / k}) scale(${1 / k})` : undefined;
-  const oceanAt = OCEAN_LABELS[view].map(toScreen).find((q) => q && q[0] > 80 && q[0] < size.w - 80 && q[1] > 70 && q[1] < size.h - 90) || null;
   const name = (town) => (lang === 'en' ? town[1] : town[0]);
 
   const renderPin = (p, big = false) => {
@@ -274,7 +350,7 @@ export const MapView = ({
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={() => { drag.current = null; }}
+      onPointerCancel={() => { drag.current = null; setTurning(false); }}
       onWheel={onWheel}
     >
       <svg width={size.w} height={size.h} className={style.svg} role="img" aria-label={t('memory.title')}>
@@ -320,8 +396,31 @@ export const MapView = ({
             );
           })}
         </g>
-        {oceanAt && (
-          <text x={oceanAt[0]} y={oceanAt[1]} className={style.oceanLabel} textAnchor="middle">{t('memory.ocean')}</text>
+        {[words, ...(lines2 || [])].map((w, i) => (
+          <text
+            key={`m-${w}`}
+            ref={(el) => { measureRefs.current[i] = el; }}
+            x={-2000}
+            y={-2000}
+            className={style.oceanLabel}
+            style={{ fontSize: OCEAN_FONT }}
+            aria-hidden="true"
+          >
+            {w}
+          </text>
+        ))}
+        {oceanLabel && oceanLabel.kind === 'spot' && (
+          <text x={oceanLabel.x} y={oceanLabel.y} className={style.oceanLabel} textAnchor="middle" style={{ fontSize: oceanLabel.fs }}>{words}</text>
+        )}
+        {oceanLabel && oceanLabel.kind === 'path' && (
+          <>
+            <defs>{oceanLabel.ds.map((d, i) => <path key={`p-${i}`} id={`nb-ocean-path-${i}`} d={d} />)}</defs>
+            {oceanLabel.texts.map((w, i) => (
+              <text key={`t-${w}`} className={style.oceanLabel} style={{ fontSize: oceanLabel.fs }} dy={oceanLabel.fs * 0.35}>
+                <textPath href={`#nb-ocean-path-${i}`} xlinkHref={`#nb-ocean-path-${i}`} startOffset="50%" textAnchor="middle">{w}</textPath>
+              </text>
+            ))}
+          </>
         )}
         {view === 'ua' && TOWNS.map((town) => {
           const q = toScreen([town[2], town[3]]);
@@ -342,7 +441,7 @@ export const MapView = ({
             onClick={(e) => { if (!picking) { e.stopPropagation(); zoom(1, [g.x, g.y]); } }}
             onKeyDown={(e) => { if (e.key === 'Enter') zoom(1, [g.x, g.y]); }}
           >
-            <circle r={Math.min(22, 12 + Math.log2(g.items.length) * 2.5)} />
+            <circle r={bubbleRadius(g.items.length)} />
             <text y="4" textAnchor="middle">{g.items.length}</text>
           </g>
         )))}

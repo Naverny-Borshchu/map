@@ -4,6 +4,53 @@
 // one red button at the bottom. The app's own tokens (index.scss) only.
 
 .page {
+  // The map is drawn for daylight: cream land, a blue sea, white buttons. The
+  // site's night theme (src/theme.js, 20:00 to 06:00, or pinned in Settings)
+  // lightens the words and darkens the surfaces through these tokens, which
+  // left pale words on the cream and white signs on white buttons. So the page
+  // keeps the daylight value of every token the night theme changes, at any
+  // hour (MemoryMap/theme.test.js checks the list stays whole).
+  --nb-ink: #1A1A1A;
+  --nb-ink-2: #5C4744;
+  --nb-line: rgba(26, 26, 26, 0.1);
+  --nb-red-text: #C8102E;
+  --nb-focus: #A00322;
+  --nb-shadow-sm: 0 1px 0 var(--nb-line), 0 6px 16px rgba(134, 1, 48, 0.08);
+  --nb-shadow-md: 0 1px 0 var(--nb-line), 0 14px 32px rgba(134, 1, 48, 0.12);
+  --nb-shadow-float: 0 6px 18px rgba(134, 1, 48, 0.16), 0 1px 2px rgba(26, 26, 26, 0.08);
+  --color-text-btn: var(--nb-ink);
+  --color-text-btn-active: #FFFFFF;
+  --color-bg-main: #FFF5EC;
+  --color-bg-grey: var(--nb-cream);
+  --color-header-border: #F0DFD3;
+  --color-grey-400: #F4E4D8;
+  --color-text-grade: var(--nb-ink-2);
+  --color-input-search: #7A6460;
+  --color-text-layout: var(--nb-ink-2);
+  --color-text-main: var(--nb-ink-2);
+  --color-text-grey: var(--nb-ink-2);
+  --color-text: var(--nb-ink);
+  --color-border-mid: #C9AEA6;
+  --color-border-input: #E8CFC6;
+  --color-btn-text: #3A2826;
+  --color-activ-page: var(--nb-smetana);
+  --color-add-btn: var(--nb-borshch);
+  --color-add-btn-active: var(--nb-borshch-dark);
+  --color-btn-disabled: #E9B8C2;
+  --color-input-active: var(--nb-borshch);
+  --color-btn-hover: var(--nb-borshch-dark);
+  --color-text-active: var(--nb-borshch);
+  --color-btn-link: var(--nb-borshch-dark);
+  --color-bg-ad: var(--nb-smetana);
+  --color-filter-btn: var(--nb-carrot);
+  --color-akcent-btn: var(--nb-borshch);
+  --color-akcent-hover: var(--nb-borshch-dark);
+  --color-modal-black: var(--nb-ink);
+  --surface: #FFFFFF;
+  --surface-soft: rgba(255, 250, 245, 0.94);
+  --surface-strong: rgba(255, 250, 245, 0.97);
+  color-scheme: light;
+
   position: relative;
   display: flex;
   flex-direction: column;
@@ -87,7 +134,12 @@
   font-family: var(--font-display);
   font-size: 15px;
   fill: #FDE5CE;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.08em;
+  // a soft beet edge keeps the words readable over the waves
+  paint-order: stroke;
+  stroke: rgba(134, 1, 48, 0.55);
+  stroke-width: 3px;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 
