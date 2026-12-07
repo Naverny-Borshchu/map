@@ -147,6 +147,24 @@ python manage.py migrate
 | GET | `/api/users/` | Список користувачів | ❌ |
 | GET | `/api/users/{id}/` | Деталі користувача | ❌ |
 
+### Мапа памʼяті (без входу)
+
+Піни «звідки родом Борщ родини і куди він переїхав». Ні JWT, ні сесія тут не
+читаються. Устрій, ліміти й модерація: [memory-map.md](memory-map.md).
+
+| Метод | Endpoint | Опис | Авторизація |
+|-------|----------|------|-------------|
+| GET | `/api/memory/start/` | Квиток форми (без нього пін не приймається; пін, надісланий раніше ніж за 3 с, теж) | ❌ |
+| GET | `/api/memory/pins/` | `{count, results}`: піни, які видно всім (до 2000 найновіших) | ❌ |
+| POST | `/api/memory/pins/` | Новий пін → `{pin, status: visible\|pending}` | ❌ |
+| GET | `/api/memory/pins/{id}/` | Один пін, якщо його видно всім | ❌ |
+| POST | `/api/memory/pins/{id}/report/` | Скарга; після 3 скарг з різних IP пін ховається | ❌ |
+
+Помилки приходять кодами: `{"errors": {"text": ["link"]}}`. Коди: `text_short`,
+`text_long`, `link`, `language`, `name_missing`, `name_length`, `coords`, `since`,
+`who`, `token_missing`, `token_bad`, `token_old`, `too_fast`, `duplicate` (409),
+`limit_hour`, `limit_day` (429), `busy` (503).
+
 ---
 
 ## Admin (службові сторінки)

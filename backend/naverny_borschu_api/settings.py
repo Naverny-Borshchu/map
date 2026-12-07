@@ -63,6 +63,7 @@ INSTALLED_APPS = [
     
     # Локальні додатки
     'core',                     # Основний API додаток
+    'memory',                   # Мапа пам'яті Борщу: піни без входу
     'whitenoise.runserver_nostatic',  # WhiteNoise для обслуговування статичних файлів
 ]
 
@@ -211,8 +212,36 @@ REST_FRAMEWORK = {
         # device ID — накрутку з одного браузера за різних IP.
         'review_create_ip': '10/hour',
         'review_create_device': '10/day',
+        # Мапа пам'яті: це перша лінія (кеш процесу, свій у кожного воркера).
+        # Справжні ліміти на людину рахує база, memory/limits.py.
+        'memory_start': '60/hour',
+        'memory_create': '20/hour',
+        'memory_report': '30/hour',
     },
 }
+
+
+def _env_int(name, default):
+    try:
+        return int(os.getenv(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+# Мапа пам'яті Борщу (memory/). Усе можна підкрутити змінними середовища без
+# нового деплою коду. MEMORY_PREMODERATION=1 відправляє кожен новий пін на
+# перевірку людині: вмикати, якщо почалась атака.
+MEMORY_PREMODERATION = os.getenv('MEMORY_PREMODERATION', '').strip().lower() in ('1', 'true', 'yes')
+MEMORY_MIN_FILL_SECONDS = _env_int('MEMORY_MIN_FILL_SECONDS', 3)
+MEMORY_TOKEN_MAX_AGE = _env_int('MEMORY_TOKEN_MAX_AGE', 6 * 3600)
+MEMORY_LIMIT_IP_HOUR = _env_int('MEMORY_LIMIT_IP_HOUR', 3)
+MEMORY_LIMIT_IP_DAY = _env_int('MEMORY_LIMIT_IP_DAY', 10)
+MEMORY_LIMIT_DEVICE_DAY = _env_int('MEMORY_LIMIT_DEVICE_DAY', 5)
+MEMORY_GLOBAL_PENDING_HOUR = _env_int('MEMORY_GLOBAL_PENDING_HOUR', 300)
+MEMORY_GLOBAL_MAX_HOUR = _env_int('MEMORY_GLOBAL_MAX_HOUR', 2000)
+MEMORY_HIDE_AFTER_REPORTS = _env_int('MEMORY_HIDE_AFTER_REPORTS', 3)
+MEMORY_REPORTS_PER_DAY = _env_int('MEMORY_REPORTS_PER_DAY', 20)
+MEMORY_LIST_MAX = _env_int('MEMORY_LIST_MAX', 2000)
 
 # JWT (access / refresh). Refresh зберігається у БД (blacklist) при ротації.
 SIMPLE_JWT = {
