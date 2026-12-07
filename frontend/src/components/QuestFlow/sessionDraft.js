@@ -3,6 +3,11 @@
 // of opening on the wrong screen with half-understood values.
 export const DRAFT_VERSION = 2;
 const VERSION = DRAFT_VERSION;
+// This lock belongs to the current page instance, not to the draft. Persisting
+// it made a refresh/crash during a request poison the draft forever: the new
+// page kept seeing `submitting` and silently refused every retry even though
+// the old request no longer existed.
+const activeSubmissions = new Set();
 
 const storage = () => {
   try {
@@ -39,20 +44,20 @@ export const writeSessionDraft = (key, patch) => {
 };
 
 export const clearSessionDraft = (key) => {
+  activeSubmissions.delete(key);
   storage()?.removeItem(key);
 };
 
 // Claim synchronously before any network request. Failed writes release the
 // claim; successful writes clear the whole draft.
 export const claimSessionDraftSubmission = (key) => {
-  const draft = readSessionDraft(key) || {};
-  if (draft.submissionState === 'submitting' || draft.submissionState === 'submitted') {
-    return false;
-  }
+  if (activeSubmissions.has(key)) return false;
+  activeSubmissions.add(key);
   writeSessionDraft(key, { submissionState: 'submitting' });
   return true;
 };
 
 export const releaseSessionDraftSubmission = (key) => {
+  activeSubmissions.delete(key);
   writeSessionDraft(key, { submissionState: 'ready' });
 };
