@@ -2,6 +2,7 @@
 // screens their order, so a draft of the old seven scores is dropped instead
 // of opening on the wrong screen with half-understood values.
 export const DRAFT_VERSION = 2;
+export const ADD_BORSCH_DRAFT_KEY = 'nb:quest-draft:add-borsch';
 const VERSION = DRAFT_VERSION;
 // This lock belongs to the current page instance, not to the draft. Persisting
 // it made a refresh/crash during a request poison the draft forever: the new

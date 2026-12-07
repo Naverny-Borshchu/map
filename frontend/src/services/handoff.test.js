@@ -111,12 +111,59 @@ describe('one draft: the one of the page the link opens', () => {
     expect(stored(rateKey(B1))).toEqual(local);
   });
 
-  it('never carries the add flow: its draft is a whole new venue and borshch', () => {
-    go('/add-borsch/select-place/x');
+  it('carries a completed add flow, without photos, progress or server ids, to its first factual screen', () => {
+    go('/add-borsch/select-place/new');
+    sessionStorage.setItem('nb:quest-draft:add-borsch', JSON.stringify({
+      version: 2,
+      step: 13,
+      values: {
+        ...restoreAnswers({ overall: 9, salt: 5 }),
+        meatType: 'Свинина', name: 'Борщ дня', price: '220', weight: '350',
+        comment: 'Густий', photos: [{ name: 'cannot-travel.jpg' }],
+      },
+      context: {
+        place: { name: 'Криївка', type: 'restaurant', location: { lat: 49.84, lng: 24.03 }, googlePlaceId: 'g-1' },
+        street: 'Площа Ринок, 14', city: 'Львів', country: 'Україна', placeId: 'forged-existing-place',
+      },
+      progress: { placeId: 'server-place', borschId: 'server-borsch', reviewDone: true },
+    }));
+    expect(canHandoff()).toBe(true);
+    const link = handoffUrl();
+    expect(new URL(link).searchParams.get(HANDOFF_PARAM)).toMatch(/^[A-Za-z0-9_-]+$/);
+
+    otherBrowser(link);
+    expect(applyHandoff()).toEqual({ drafts: 1, bowl: false });
+    expect(stored('nb:quest-draft:add-borsch')).toEqual(expect.objectContaining({
+      version: 2,
+      step: 8,
+      handoff: true,
+      values: expect.objectContaining({ overall: 9, meatType: 'Свинина', name: 'Борщ дня', photos: [] }),
+      context: expect.objectContaining({ city: 'Львів', place: expect.objectContaining({ name: 'Криївка' }) }),
+    }));
+    expect(stored('nb:quest-draft:add-borsch').progress).toBeUndefined();
+    expect(stored('nb:quest-draft:add-borsch').context.placeId).toBeUndefined();
+    expect(stored('nb:quest-draft:add-borsch').context.place.googlePlaceId).toBeUndefined();
+    expect(stored('nb:quest-draft:add-borsch').context.place.handoff).toBe(true);
+  });
+
+  it('does not carry an incomplete add flow', () => {
+    go('/add-borsch/select-place/new');
     sessionStorage.setItem('nb:quest-draft:add-borsch', JSON.stringify({ version: 2, step: 3, values: { name: 'Мій' } }));
     expect(collectHandoff()).toBeNull();
     expect(canHandoff()).toBe(false);
-    expect(handoffUrl()).toBe('http://localhost/add-borsch/select-place/x');
+  });
+
+  it('an inbound add link missing a visible venue or required answer writes nothing', () => {
+    const otherwiseComplete = {
+      version: 2, step: 99,
+      values: { overall: 8, meatType: 'Свинина', name: 'Борщ', price: '220', weight: '350' },
+      context: { place: { name: 'Заклад', location: { lat: 50.4 } }, city: 'Київ' },
+      progress: { placeId: 'hidden-server-id' },
+    };
+    go(`/add-borsch/select-place/new?${HANDOFF_PARAM}=${b64({ v: 2, add: otherwiseComplete })}`);
+    expect(applyHandoff()).toEqual({ drafts: 0, bowl: false });
+    expect(sessionStorage.getItem('nb:quest-draft:add-borsch')).toBeNull();
+    expect(window.location.search).toBe('');
   });
 
   it('a page with nothing to carry gets the plain address', () => {

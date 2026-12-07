@@ -51,7 +51,7 @@ export async function submitAddBorsch({
   //    country, where «Пузата Хата» in Lviv is not the one in Kyiv.
   if (!progress.placeId) {
     onStage(STAGES.place);
-    if (place.googlePlaceId) {
+    if (place.googlePlaceId || place.handoff) {
       const created = await placesAPI.create({
         name: place.name,
         address: [street, city].filter(Boolean).join(', '),
@@ -60,7 +60,7 @@ export async function submitAddBorsch({
         type: place.type || '',
         latitude: place.location?.lat || 0,
         longitude: place.location?.lng || 0,
-        google_place_id: place.googlePlaceId,
+        ...(place.googlePlaceId ? { google_place_id: place.googlePlaceId } : {}),
         via: 'add',
       });
       progress.placeId = requireId(created?.id, 'created place');
