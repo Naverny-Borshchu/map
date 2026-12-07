@@ -177,6 +177,7 @@ export const MemoryMap = () => {
         <ul className={style.legend} aria-hidden="true">
           <li><i className={style.dotMemory} />{t('memory.legend.memory')}</li>
           <li><i className={style.dotHistory} />{t('memory.legend.history')}</li>
+          <li><i className={style.dotLegend} />{t('memory.legend.legend')}</li>
           <li><i className={style.dotNews} />{t('memory.legend.news')}</li>
         </ul>
 

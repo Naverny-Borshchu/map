@@ -190,7 +190,7 @@ export const oceanParallels = (world, lats = OCEAN_PARALLELS) => lats.map((lat) 
 
 /**
  * What lies over the map: the view switch (top left), the zoom buttons (top
- * right), the legend (bottom left) and the big button (bottom middle). Words of
+ * right), the legend of four lines (bottom left) and the big button (bottom middle). Words of
  * the ocean never go under them. (x0, y0)-(x1, y1) is a box on the screen.
  */
 export const underControls = (x0, y0, x1, y1, size) => {
@@ -198,7 +198,7 @@ export const underControls = (x0, y0, x1, y1, size) => {
   return [
     [0, 0, 168, 60],
     [size.w - 60, 0, size.w, 104],
-    [0, size.h - 156, 184, size.h - 78],
+    [0, size.h - 176, 184, size.h - 78],
     [size.w / 2 - 140, size.h - 84, size.w / 2 + 140, size.h],
   ].some(hits) || x0 < 8 || y0 < 8 || x1 > size.w - 8 || y1 > size.h - 8;
 };
