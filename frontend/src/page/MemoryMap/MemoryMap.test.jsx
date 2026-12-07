@@ -89,6 +89,31 @@ describe('Мапа памʼяті Борщу', () => {
     expect(decodeURIComponent(threads.getAttribute('href'))).toContain('/pamyat/22222222-2222-2222-2222-222222222222');
   });
 
+  it('asks for the form ticket again when it did not come, so the pin still goes', async () => {
+    // the first ticket is lost (no network for a moment), the next ones come
+    const base = global.fetch;
+    let asked = 0;
+    global.fetch = jest.fn((url, opts) => {
+      if (String(url).includes('/memory/start/')) {
+        asked += 1;
+        if (asked === 1) return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return base(url, opts);
+    });
+    renderAt('/pamyat');
+    fireEvent.click(screen.getByRole('button', { name: 'Постав Борщ своєї родини' }));
+    fireEvent.change(screen.getByLabelText('Назва села чи міста'), { target: { value: 'Реш' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Решетилівка/ }, { timeout: 2000 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Далі' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Далі' }));
+    fireEvent.change(screen.getByLabelText('Що в ньому особливого?'), { target: { value: 'Бабуся кидала галушки лише в неділю.' } });
+    // the sheet asked again by itself a second later
+    await waitFor(() => expect(asked).toBe(2), { timeout: 3000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Поставити на мапу' }));
+    expect(await screen.findByText('Твій Борщ на мапі!')).toBeInTheDocument();
+    expect(posted).toMatchObject({ token: 'ticket' });
+  });
+
   it('says what is wrong before anything is sent', async () => {
     renderAt('/pamyat');
     fireEvent.click(screen.getByRole('button', { name: 'Постав Борщ своєї родини' }));

@@ -90,16 +90,25 @@ export const AddSheet = ({
   const [signature, setSignature] = useState(initial?.signature || '');
   const [website, setWebsite] = useState('');
   const [token, setToken] = useState('');
+  // how many times in a row the ticket did not come: each miss asks again a bit later
+  const [ticketMiss, setTicketMiss] = useState(0);
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   const [done, setDone] = useState(null);
   const [copied, setCopied] = useState(false);
 
-  // a fresh ticket every time the sheet opens
+  // a fresh ticket every time the sheet opens. If it does not come (no network
+  // for a moment, the hourly limit of an address many phones share), ask again
+  // a little later while the sheet is open: the form never needs a reopen
   useEffect(() => {
-    if (!open || token) return;
-    memoryAPI.start().then(setToken).catch(() => setToken(''));
-  }, [open, token]);
+    if (!open || token) return undefined;
+    let gone = false;
+    const miss = () => { if (!gone) setTicketMiss((n) => n + 1); };
+    const timer = setTimeout(() => {
+      memoryAPI.start().then((tk) => { if (!gone) { if (tk) setToken(tk); else miss(); } }).catch(miss);
+    }, ticketMiss ? Math.min(30000, 1000 * ticketMiss) : 0);
+    return () => { gone = true; clearTimeout(timer); };
+  }, [open, token, ticketMiss]);
 
   // a place tapped on the map comes back here
   useEffect(() => {
@@ -157,7 +166,11 @@ export const AddSheet = ({
     } catch (e) {
       const key = errorKeyOf(e);
       setError(err(key));
-      if (/^token_/.test(key)) setToken(''); // the next press asks for a new ticket
+      if (/^token_/.test(key)) {
+        // a new ticket comes by itself; the next press goes with it
+        setToken('');
+        setTicketMiss((n) => n + 1);
+      }
       track('memory_add_error', { code: key });
     } finally {
       setSending(false);
