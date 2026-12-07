@@ -57,6 +57,9 @@ class MemoryPin(models.Model):
     status = models.CharField(max_length=10, choices=STATUSES, default=VISIBLE, db_index=True)
     moderation_reason = models.CharField('Чому на перевірці або прихований', max_length=255, blank=True)
     report_count = models.PositiveIntegerField(default=0)
+    # коли модератор востаннє вирішив долю піна (показав чи сховав). Скарги до
+    # цього моменту він уже бачив, тож сховати пін знову можуть лише нові.
+    reviewed_at = models.DateTimeField('Коли вирішив модератор', null=True, blank=True)
 
     ip_hash = models.CharField(max_length=64, blank=True, db_index=True)
     device_hash = models.CharField(max_length=64, blank=True, db_index=True)

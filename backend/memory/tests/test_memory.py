@@ -5,12 +5,15 @@
 import time
 from unittest import mock
 
+from django.contrib import admin as django_admin
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.test import SimpleTestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from memory import limits, rules
+from memory.admin import MemoryPinAdmin
 from memory.models import MemoryPin, MemoryReport
 
 
@@ -232,6 +235,71 @@ class MemoryApiTests(APITestCase):
         pin.refresh_from_db()
         self.assertEqual(pin.status, MemoryPin.HIDDEN)
         self.assertEqual(self.client.get(reverse('memory-pins')).json()['count'], 0)
+
+    def report(self, pin_id, ip):
+        return self.client.post(reverse('memory-pin-report', args=[pin_id]), {'reason': 'spam'},
+                                format='json', HTTP_X_FORWARDED_FOR=ip)
+
+    def moderate(self, pin_id, action):
+        # дія в адмінці, як її натискає модератор
+        user = get_user_model().objects.filter(is_superuser=True).first() or get_user_model().objects.create_superuser(
+            username='moderator', email='moderator@example.com', password='x-test-only-x')
+        self.client.force_login(user)
+        r = self.client.post(reverse('admin:memory_memorypin_changelist'),
+                             {'action': action, '_selected_action': [pin_id]})
+        self.client.logout()
+        self.assertEqual(r.status_code, 302)
+
+    def test_a_moderators_decision_holds_against_the_reports_already_seen(self):
+        pin_id = self.post().json()['pin']['id']
+        for ip in ('3.3.3.1', '3.3.3.2', '3.3.3.3'):
+            self.report(pin_id, ip)
+        self.assertEqual(MemoryPin.objects.get(pk=pin_id).status, MemoryPin.HIDDEN)
+        # модератор подивився і повернув пін на мапу
+        self.moderate(pin_id, 'show_on_map')
+        pin = MemoryPin.objects.get(pk=pin_id)
+        self.assertEqual(pin.status, MemoryPin.VISIBLE)
+        self.assertIsNotNone(pin.reviewed_at)
+        # одна нова скарга його вже не ховає, і старі скаржники вдруге не рахуються
+        self.report(pin_id, '3.3.3.4')
+        self.report(pin_id, '3.3.3.1')
+        pin.refresh_from_db()
+        self.assertEqual(pin.status, MemoryPin.VISIBLE)
+        self.assertEqual(pin.report_count, 4)
+        # сховати знову можуть лише три нові людини
+        self.report(pin_id, '3.3.3.5')
+        self.assertEqual(MemoryPin.objects.get(pk=pin_id).status, MemoryPin.VISIBLE)
+        self.report(pin_id, '3.3.3.6')
+        pin.refresh_from_db()
+        self.assertEqual(pin.status, MemoryPin.HIDDEN)
+        self.assertEqual(pin.moderation_reason, 'скарги: 3 після рішення модератора')
+
+    def test_reports_on_a_pin_nobody_sees_are_not_counted(self):
+        pin_id = self.post().json()['pin']['id']
+        MemoryPin.objects.filter(pk=pin_id).update(status=MemoryPin.PENDING)
+        for ip in ('4.4.4.1', '4.4.4.2', '4.4.4.3'):
+            self.assertEqual(self.report(pin_id, ip).status_code, 202)
+        self.assertEqual(MemoryReport.objects.count(), 0)
+        # модератор пропустив пін: одна скарга після цього його не ховає
+        self.moderate(pin_id, 'show_on_map')
+        self.assertEqual(self.report(pin_id, '4.4.4.4').status_code, 201)
+        self.assertEqual(MemoryPin.objects.get(pk=pin_id).status, MemoryPin.VISIBLE)
+        # пін, який модератор сховав, теж не збирає скарг
+        self.moderate(pin_id, 'hide_from_map')
+        self.assertEqual(self.report(pin_id, '4.4.4.5').status_code, 202)
+        self.assertEqual(MemoryReport.objects.count(), 1)
+
+    def test_a_status_changed_in_the_pin_form_is_a_moderators_decision_too(self):
+        pin = MemoryPin.objects.get(pk=self.post().json()['pin']['id'])
+        model_admin = MemoryPinAdmin(MemoryPin, django_admin.site)
+        request = RequestFactory().post('/')
+        pin.status = MemoryPin.HIDDEN
+        model_admin.save_model(request, pin, mock.Mock(changed_data=['status']), change=True)
+        self.assertIsNotNone(MemoryPin.objects.get(pk=pin.pk).reviewed_at)
+        # правка тексту без зміни статусу рішенням не вважається
+        other = MemoryPin.objects.get(pk=self.post(ip='5.5.5.5', text='Мама додавала квасолю, а тато сушені гриби.').json()['pin']['id'])
+        model_admin.save_model(request, other, mock.Mock(changed_data=['signature']), change=True)
+        self.assertIsNone(MemoryPin.objects.get(pk=other.pk).reviewed_at)
 
     def test_device_ids_alone_cannot_hide_a_pin(self):
         # без публічної адреси пристрій назве себе як завгодно: такі скарги не рахуються

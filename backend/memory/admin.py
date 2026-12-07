@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.utils import timezone
 
 from .models import MemoryPin, MemoryReport
 
@@ -16,7 +17,7 @@ class MemoryPinAdmin(admin.ModelAdmin):
     list_display = ['route', 'short_text', 'status', 'moderation_reason', 'report_count', 'created_at']
     list_filter = ['status', 'who', 'lang', 'created_at']
     search_fields = ['text', 'from_name', 'to_name', 'signature']
-    readonly_fields = ['ip_hash', 'device_hash', 'report_count', 'created_at', 'updated_at']
+    readonly_fields = ['ip_hash', 'device_hash', 'report_count', 'reviewed_at', 'created_at', 'updated_at']
     actions = ['show_on_map', 'hide_from_map']
     inlines = [MemoryReportInline]
     list_per_page = 50
@@ -29,15 +30,24 @@ class MemoryPinAdmin(admin.ModelAdmin):
     def short_text(self, obj):
         return obj.text[:80]
 
+    # Рішення модератора тримається: скарги, які він уже бачив, пін знову не
+    # ховають (views.MemoryPinReportView рахує лише скарги після reviewed_at).
+
     @admin.action(description='Показати на мапі')
     def show_on_map(self, request, queryset):
-        n = queryset.update(status=MemoryPin.VISIBLE, moderation_reason='')
+        n = queryset.update(status=MemoryPin.VISIBLE, moderation_reason='', reviewed_at=timezone.now())
         self.message_user(request, f'Показано: {n}')
 
     @admin.action(description='Сховати з мапи')
     def hide_from_map(self, request, queryset):
-        n = queryset.update(status=MemoryPin.HIDDEN, moderation_reason='модератор')
+        n = queryset.update(status=MemoryPin.HIDDEN, moderation_reason='модератор', reviewed_at=timezone.now())
         self.message_user(request, f'Сховано: {n}')
+
+    def save_model(self, request, obj, form, change):
+        # статус, змінений у формі піна, теж рішення модератора
+        if change and 'status' in form.changed_data:
+            obj.reviewed_at = timezone.now()
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(MemoryReport)

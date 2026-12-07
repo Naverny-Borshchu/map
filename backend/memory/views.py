@@ -129,6 +129,11 @@ class MemoryPinReportView(_Anonymous):
         pin = get_object_or_404(MemoryPin, pk=pk)
         ser = MemoryReportSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
+        # Пін, якого не видно (на перевірці чи вже схований), людям не показують:
+        # скаргу на нього дякуємо, але не рахуємо. Інакше скарги чекали б на нього
+        # і сховали б його одразу після того, як модератор його показав.
+        if pin.status != MemoryPin.VISIBLE:
+            return Response({'ok': True}, status=status.HTTP_202_ACCEPTED)
 
         ip_hash = limits.request_ip_hash(request)
         device_hash = limits.request_device_hash(request)
@@ -150,9 +155,15 @@ class MemoryPinReportView(_Anonymous):
         except IntegrityError:
             return Response({'ok': True}, status=status.HTTP_200_OK)  # ця людина вже скаржилась
 
-        count = pin.reports.count()
-        updates = {'report_count': count}
+        # Рішення модератора тримається: сховати пін, який він показав, можуть
+        # лише нові скарги, від людей, які ще не скаржились (рев'ю перед PR).
+        fresh = pin.reports.all()
+        if pin.reviewed_at:
+            fresh = fresh.filter(created_at__gt=pin.reviewed_at)
+        count = fresh.count()
+        updates = {'report_count': pin.reports.count()}
         if count >= _setting('MEMORY_HIDE_AFTER_REPORTS', 3) and pin.status == MemoryPin.VISIBLE:
-            updates.update(status=MemoryPin.HIDDEN, moderation_reason=f'скарги: {count}')
+            after = ' після рішення модератора' if pin.reviewed_at else ''
+            updates.update(status=MemoryPin.HIDDEN, moderation_reason=f'скарги: {count}{after}')
         MemoryPin.objects.filter(pk=pin.pk).update(**updates)
         return Response({'ok': True}, status=status.HTTP_201_CREATED)

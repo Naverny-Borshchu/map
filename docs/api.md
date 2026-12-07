@@ -158,7 +158,7 @@ python manage.py migrate
 | GET | `/api/memory/pins/` | `{count, results}`: піни, які видно всім (до 2000 найновіших) | ❌ |
 | POST | `/api/memory/pins/` | Новий пін → `{pin, status: visible\|pending}` | ❌ |
 | GET | `/api/memory/pins/{id}/` | Один пін, якщо його видно всім | ❌ |
-| POST | `/api/memory/pins/{id}/report/` | Скарга; після 3 скарг з різних IP пін ховається | ❌ |
+| POST | `/api/memory/pins/{id}/report/` | Скарга; після 3 скарг з різних IP пін ховається (після рішення модератора рахуються лише нові) | ❌ |
 
 Помилки приходять кодами: `{"errors": {"text": ["link"]}}`. Коди: `text_short`,
 `text_long`, `link`, `language`, `name_missing`, `name_length`, `coords`, `since`,
