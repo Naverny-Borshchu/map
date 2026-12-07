@@ -127,9 +127,12 @@ class MemoryPinReportView(_Anonymous):
 
         ip_hash = limits.request_ip_hash(request)
         device_hash = limits.request_device_hash(request)
-        reporter = ip_hash or device_hash
+        # Ховати чужий пін можна лише голосами різних людей, а людину тут
+        # відрізняє тільки публічна IP-адреса: ідентифікатор пристрою клієнт
+        # пише сам, і з трьома різними він сховав би будь-що (рев'ю перед PR).
+        # Без IP (nginx не передав адресу) дякуємо, але не рахуємо.
+        reporter = ip_hash
         if not reporter:
-            # нема чим відрізнити одну людину від іншої: дякуємо, але не рахуємо
             return Response({'ok': True}, status=status.HTTP_202_ACCEPTED)
         day_reports = MemoryReport.objects.filter(ip_hash=reporter, created_at__gte=limits._since(24)).count()
         if day_reports >= _setting('MEMORY_REPORTS_PER_DAY', 20):

@@ -222,6 +222,17 @@ class MemoryApiTests(APITestCase):
         self.assertEqual(pin.status, MemoryPin.HIDDEN)
         self.assertEqual(self.client.get(reverse('memory-pins')).json()['count'], 0)
 
+    def test_device_ids_alone_cannot_hide_a_pin(self):
+        # без публічної адреси пристрій назве себе як завгодно: такі скарги не рахуються
+        pin_id = self.post().json()['pin']['id']
+        url = reverse('memory-pin-report', args=[pin_id])
+        for device in ('a', 'b', 'c', 'd'):
+            r = self.client.post(url, {'reason': 'spam'}, format='json', HTTP_X_DEVICE_ID=device)
+            self.assertEqual(r.status_code, 202)
+        pin = MemoryPin.objects.get(pk=pin_id)
+        self.assertEqual(pin.status, MemoryPin.VISIBLE)
+        self.assertEqual(MemoryReport.objects.count(), 0)
+
     def test_a_report_nobody_can_be_told_apart_is_not_counted(self):
         pin_id = self.post().json()['pin']['id']
         r = self.client.post(reverse('memory-pin-report', args=[pin_id]), {}, format='json')
