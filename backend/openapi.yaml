@@ -1172,6 +1172,7 @@ paths:
                 type: object
                 properties:
                   token: { type: string }
+                  ip_known: { type: boolean, description: чи бачить сервер публічну адресу людини (nginx передає X-Forwarded-For) }
 
   /memory/pins/:
     get:

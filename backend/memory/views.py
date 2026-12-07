@@ -43,7 +43,10 @@ class MemoryStartView(_Anonymous):
     throttle_scope = 'memory_start'
 
     def get(self, request):
-        return Response({'token': limits.make_token()}, headers={'Cache-Control': 'no-store'})
+        # ip_known: чи бачить сервер публічну адресу людини. false на проді означає,
+        # що nginx не передає X-Forwarded-For і ліміти на IP не працюють (docs/memory-map.md).
+        body = {'token': limits.make_token(), 'ip_known': bool(limits.request_ip_hash(request))}
+        return Response(body, headers={'Cache-Control': 'no-store'})
 
 
 class MemoryPinsView(_Anonymous):

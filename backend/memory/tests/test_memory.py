@@ -250,6 +250,11 @@ class MemoryApiTests(APITestCase):
         self.assertEqual(r.status_code, 202)
         self.assertEqual(MemoryReport.objects.count(), 0)
 
+    def test_the_ticket_says_whether_the_server_sees_an_address(self):
+        r = self.client.get(reverse('memory-start'), HTTP_X_FORWARDED_FOR='1.2.3.4')
+        self.assertTrue(r.json()['ip_known'])
+        self.assertFalse(self.client.get(reverse('memory-start')).json()['ip_known'])
+
     def test_list_is_public_and_cacheable(self):
         r = self.client.get(reverse('memory-pins'))
         self.assertEqual(r.status_code, 200)
