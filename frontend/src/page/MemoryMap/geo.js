@@ -59,6 +59,55 @@ export const unprojGlobe = (rot, R, cx, cy, [sx, sy]) => {
   return [deg(lat), ((deg(lng) + 540) % 360) - 180];
 };
 
+/**
+ * One ring of a country on the globe, cut by the horizon. Pulling the hidden
+ * points to the rim (as projGlobe does) is fine for a point, but a filled shape
+ * made that way smears over the visible side: a piece of Asia painted over the
+ * Borshch Ocean. Here, where the ring goes behind the globe, its edge follows
+ * the rim from where it left to where it came back (the shorter way round).
+ * ll: [[lat, lng], ...] -> [[x, y], ...] on the screen, or [] when all of it is behind.
+ */
+export const clipRingToGlobe = (ll, rot, R, cx, cy) => {
+  const n = ll.length;
+  if (!n) return [];
+  const pr = ll.map((p) => projGlobe(rot, R, cx, cy, p));
+  const start = pr.findIndex((p) => p[2] > 0);
+  if (start < 0) return [];
+  const angle = (x, y) => Math.atan2(y - cy, x - cx);
+  const onRim = (a) => [cx + R * Math.cos(a), cy + R * Math.sin(a)];
+  // where the segment a -> b crosses the horizon, on the rim
+  const cross = (i, j) => {
+    const c1 = pr[i][2];
+    const c2 = pr[j][2];
+    const t = c1 / (c1 - c2);
+    const p = [ll[i][0] + (ll[j][0] - ll[i][0]) * t, ll[i][1] + (ll[j][1] - ll[i][1]) * t];
+    const q = projGlobe(rot, R, cx, cy, p);
+    return angle(q[0], q[1]);
+  };
+  const out = [];
+  let exitAt = null;
+  for (let k = 0; k < n; k += 1) {
+    const i = (start + k) % n;
+    const j = (start + k + 1) % n;
+    const front = pr[i][2] > 0;
+    if (front) out.push([pr[i][0], pr[i][1]]);
+    const nextFront = pr[j][2] > 0;
+    if (front && !nextFront) {
+      exitAt = cross(i, j);
+      out.push(onRim(exitAt));
+    } else if (!front && nextFront) {
+      const enterAt = cross(i, j);
+      let d = enterAt - (exitAt == null ? enterAt : exitAt);
+      while (d > Math.PI) d -= 2 * Math.PI;
+      while (d < -Math.PI) d += 2 * Math.PI;
+      const steps = Math.max(1, Math.ceil(Math.abs(d) / 0.08));
+      for (let s = 1; s <= steps; s += 1) out.push(onRim((exitAt == null ? enterAt : exitAt) + (d * s) / steps));
+      exitAt = null;
+    }
+  }
+  return out;
+};
+
 /** Points along the great circle from a to b ([lat, lng] each), n steps. */
 export const greatCircle = (a, b, n = 32) => {
   const v = ([lat, lng]) => [Math.cos(rad(lat)) * Math.cos(rad(lng)), Math.cos(rad(lat)) * Math.sin(rad(lng)), Math.sin(rad(lat))];

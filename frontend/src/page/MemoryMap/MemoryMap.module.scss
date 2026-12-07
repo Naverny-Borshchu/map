@@ -282,7 +282,8 @@
   cursor: pointer;
 }
 
-.step { margin: 0 0 4px; font-size: 12px; font-weight: 700; color: var(--nb-borshch); text-transform: uppercase; letter-spacing: 0.06em; }
+// no capitals here: in «КРОК 1 З 3» the Cyrillic З reads as a 3
+.step { margin: 0 0 4px; font-size: 13px; font-weight: 700; color: var(--nb-borshch); }
 .sheetTitle, .cardTitle { margin: 0 40px 6px 0; font-family: var(--font-display); font-weight: 400; font-size: 22px; line-height: 1.15; }
 .hint { margin: 4px 0 10px; font-size: 13px; color: var(--nb-ink-2, #5C4744); }
 .label { margin: 14px 0 6px; font-size: 12px; font-weight: 700; color: var(--nb-ink-2, #5C4744); }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  RUSSIA_ID, projFlat, unprojFlat, projGlobe, unprojGlobe, greatCircle, cluster, inBorshchOcean,
+  RUSSIA_ID, projFlat, unprojFlat, projGlobe, unprojGlobe, greatCircle, cluster, inBorshchOcean, clipRingToGlobe,
 } from './geo';
 import style from './MemoryMap.module.scss';
 
@@ -31,7 +31,11 @@ const TOWNS = [
 ];
 // where the words «Борщевий океан» may sit: inside the old russian shapes, the
 // nearest to Ukraine first; the first one wholly on the screen wins
-const OCEAN_LABELS = [[51.9, 39.2], [53.6, 36.2], [50.6, 42.6], [55.4, 33.6], [55.5, 40.5], [57.6, 42.0], [60.5, 48.0], [56.5, 55.0]];
+const OCEAN_LABELS = {
+  ua: [[51.9, 39.2], [53.6, 36.2], [50.6, 42.6], [55.4, 33.6], [55.5, 40.5]],
+  // on the globe the pins of Ukraine sit right under the first ones: go north
+  world: [[59.0, 44.0], [61.0, 50.0], [57.5, 52.0], [56.0, 40.0]],
+};
 const TAP_PX = 6;
 
 // the whole of Ukraine, Crimea included, with a margin: fitted by width on a
@@ -57,7 +61,8 @@ export const MapView = ({
   const wrapRef = useRef(null);
   const [size, setSize] = useState({ w: 360, h: 480 });
   const [vb, setVb] = useState(null);
-  const [rot, setRot] = useState([-34, 56]);
+  // Ukraine and Canada both in sight, Europe in the middle
+  const [rot, setRot] = useState([-12, 50]);
   const [scale, setScale] = useState(1.2);
   const drag = useRef(null);
 
@@ -77,19 +82,29 @@ export const MapView = ({
     if (geo) setVb(flatBox(geo, size.w, size.h));
   }, [geo, size.w, size.h]);
 
-  // when a pin is chosen from outside (a shared link), bring it into sight
+  // when a pin is chosen (a tap, or a shared link), bring it into sight: once
+  // per pin and view, and only when the map knows its size (a shared link
+  // selects the pin before the first measure)
+  const centeredFor = useRef(null);
   useEffect(() => {
+    if (!selectedId) { centeredFor.current = null; return; }
     const pin = pins.find((p) => p.id === selectedId);
-    if (!pin || !geo) return;
+    if (!pin || !geo || (view === 'ua' && !vb)) return;
+    const key = `${selectedId}:${view}`;
+    if (centeredFor.current === key) return;
+    centeredFor.current = key;
     if (view === 'world') {
       setRot([pin.from[1], Math.max(-10, Math.min(75, pin.from[0]))]);
     } else if (vb) {
+      // on a phone the card covers the lower half: the pin goes to the upper third
+      const ky = size.w < 744 ? 0.3 : 0.5;
+      const kx = size.w < 744 ? 0.5 : 0.4; // on a wide screen the card is on the right
       const [x, y] = projFlat(geo.ua, pin.from);
-      setVb((cur) => (cur ? [x - cur[2] / 2, y - cur[3] / 2, cur[2], cur[3]] : cur));
+      setVb((cur) => (cur ? [x - cur[2] * kx, y - cur[3] * ky, cur[2], cur[3]] : cur));
     }
-    // only on a new selection; panning afterwards is the person's
+    // panning afterwards is the person's: centeredFor keeps it from snapping back
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId, view, geo]);
+  }, [selectedId, view, geo, vb, pins]);
 
   const R = Math.min(size.w, size.h) * 0.47 * scale;
   const cx = size.w / 2;
@@ -184,14 +199,10 @@ export const MapView = ({
     return geo.world.map((c) => {
       let d = '';
       c.r.forEach((flat) => {
-        const pts = [];
-        let front = 0;
-        for (let i = 0; i + 1 < flat.length; i += 2) {
-          const p = projGlobe(rot, R, cx, cy, [flat[i + 1] / 10, flat[i] / 10]);
-          if (p[2] > 0) front += 1;
-          pts.push(p);
-        }
-        if (front) d += `M${pts.map((p) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join('L')}Z`;
+        const ll = [];
+        for (let i = 0; i + 1 < flat.length; i += 2) ll.push([flat[i + 1] / 10, flat[i] / 10]);
+        const pts = clipRingToGlobe(ll, rot, R, cx, cy);
+        if (pts.length > 2) d += `M${pts.map((p) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join('L')}Z`;
       });
       return { id: c.id, d };
     }).filter((c) => c.d);
@@ -231,7 +242,7 @@ export const MapView = ({
 
   const k = view === 'ua' ? vb[2] / size.w : 1;
   const transform = view === 'ua' ? `translate(${-vb[0] / k} ${-vb[1] / k}) scale(${1 / k})` : undefined;
-  const oceanAt = OCEAN_LABELS.map(toScreen).find((q) => q && q[0] > 80 && q[0] < size.w - 80 && q[1] > 70 && q[1] < size.h - 90) || null;
+  const oceanAt = OCEAN_LABELS[view].map(toScreen).find((q) => q && q[0] > 80 && q[0] < size.w - 80 && q[1] > 70 && q[1] < size.h - 90) || null;
   const name = (town) => (lang === 'en' ? town[1] : town[0]);
 
   const renderPin = (p, big = false) => {
@@ -275,15 +286,16 @@ export const MapView = ({
           <pattern id="nb-borshch-waves" width="26" height="12" patternUnits="userSpaceOnUse">
             <path d="M0 6 Q6.5 1 13 6 T26 6" fill="none" stroke="#FDE5CE" strokeOpacity="0.35" strokeWidth="1.2" />
           </pattern>
+          {/* the sea clearly blue: a pale centre read as land */}
           <radialGradient id="nb-sea" cx="45%" cy="40%" r="65%">
-            <stop offset="0" stopColor="#F1F7FA" />
-            <stop offset="1" stopColor="#D8E8EF" />
+            <stop offset="0" stopColor="#D6E8F1" />
+            <stop offset="1" stopColor="#B7D3E1" />
           </radialGradient>
         </defs>
         {view === 'world' ? (
           <circle cx={cx} cy={cy} r={R} fill="url(#nb-sea)" stroke="#BCD3DD" />
         ) : (
-          <rect width={size.w} height={size.h} fill="#E6F0F5" />
+          <rect width={size.w} height={size.h} fill="#CFE3EC" />
         )}
         <g transform={transform}>
           {shapes.map((c) => {

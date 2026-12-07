@@ -52,7 +52,7 @@ def rings(f):
 
 # flat view of Ukraine
 # wide enough that a tall phone screen still has land, not empty sea, above Ukraine
-LON0, LON1, LAT0, LAT1 = 12.0, 50.0, 40.0, 60.0
+LON0, LON1, LAT0, LAT1 = 12.0, 50.0, 34.0, 60.0
 k = math.cos(math.radians(48.5)); s = 1000.0/((LON1-LON0)*k); H = (LAT1-LAT0)*s
 P = lambda lon, lat: ((lon-LON0)*k*s, (LAT1-lat)*s)
 ua = []
@@ -70,7 +70,7 @@ world = []
 for f in d['features']:
     a3 = f['properties']['ADM0_A3']; rr = []
     for ring in rings(f):
-        r = clip(ring, (-150, 8, 75, 84))
+        r = clip(ring, (-170, -45, 180, 84))  # the whole of the globe a person can turn to
         if len(r) < 4 or area(r) < (0.05 if a3 == 'UKR' else 1.5): continue
         r = dp(r + [r[0]], 0.12 if a3 == 'UKR' else 0.4)[:-1]
         if len(r) < 3: continue

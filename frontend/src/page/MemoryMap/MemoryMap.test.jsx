@@ -63,7 +63,7 @@ describe('Мапа памʼяті Борщу', () => {
   it('puts a family borshch on the map in three steps, with no sign-up', async () => {
     renderAt('/pamyat');
     fireEvent.click(screen.getByRole('button', { name: 'Постав Борщ своєї родини' }));
-    expect(screen.getByText('Крок 1 з 3')).toBeInTheDocument();
+    expect(screen.getByText('Крок 1 із 3')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Назва села чи міста'), { target: { value: 'Реш' } });
     fireEvent.click(await screen.findByRole('option', { name: /Решетилівка/ }, { timeout: 2000 }));

@@ -1,6 +1,6 @@
 import {
   projFlat, unprojFlat, projGlobe, unprojGlobe, greatCircle, kmBetween, routeKm,
-  inCountry, inBorshchOcean, cluster,
+  inCountry, inBorshchOcean, cluster, clipRingToGlobe,
 } from './geo';
 
 const FLAT = { lon0: 20, lat1: 54, k: Math.cos((48.5 * Math.PI) / 180), s: 60.6 };
@@ -56,5 +56,19 @@ describe('memory map geometry', () => {
     const out = cluster([{ id: 1, x: 10, y: 10 }, { id: 2, x: 12, y: 14 }, { id: 3, x: 200, y: 200 }], 34);
     expect(out).toHaveLength(2);
     expect(out.find((c) => c.items.length === 2)).toBeTruthy();
+  });
+
+  it('a shape cut by the horizon follows the rim, never leaves the globe', () => {
+    // a band of latitude 50..60 all round the world: half of it is behind
+    const ring = [];
+    for (let lng = -180; lng < 180; lng += 10) ring.push([50, lng]);
+    for (let lng = 170; lng >= -180; lng -= 10) ring.push([60, lng]);
+    const pts = clipRingToGlobe(ring, [0, 0], 100, 200, 200);
+    expect(pts.length).toBeGreaterThan(10);
+    pts.forEach(([x, y]) => expect(Math.hypot(x - 200, y - 200)).toBeLessThanOrEqual(100.001));
+  });
+
+  it('a shape wholly behind the globe is not drawn', () => {
+    expect(clipRingToGlobe([[0, 170], [10, 175], [0, 179]], [0, 0], 100, 200, 200)).toEqual([]);
   });
 });
