@@ -10,6 +10,7 @@ import { googleAuth } from '../../services/googleAuth';
 import { tokenStorage } from '../../services/tokenStorage';
 import { useUser } from '../../context/UserContext';
 import {
+  ADD_BORSCH_DRAFT_KEY,
   claimSessionDraftSubmission,
   clearSessionDraft,
   readSessionDraft,
@@ -89,7 +90,7 @@ export const addFlowTotal = () =>
   ADD_PLACE_STEPS.length + buildAddSteps({ needsSignIn: !tokenStorage.getAccess() }).length;
 
 const XP_MULTIPLIER = 3;
-const DRAFT_KEY = 'nb:quest-draft:add-borsch';
+const DRAFT_KEY = ADD_BORSCH_DRAFT_KEY;
 
 export const AddBorschFlow = () => {
   const { state } = useLocation();
@@ -305,6 +306,7 @@ export const AddBorschFlow = () => {
         offset: ADD_PLACE_STEPS.length,
         context: { entry: flowContext.placeId ? 'bowl' : 'map' },
       }}
+      carried={restoredDraft?.handoff === true}
     />
   );
 };

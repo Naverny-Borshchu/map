@@ -239,7 +239,6 @@ describe('inside Threads', () => {
       ['/login', null],
       ['/t/ABC123', null],
       ['/tip/new', null],
-      ['/add-borsch/select-place/p1', ['nb:quest-draft:add-borsch', { version: 2, step: 3, values: { name: 'Мій' } }]],
       ['/borsch/abc/evaluations', null], // a rating with nothing answered yet
     ])('%s: nothing travels, so it says to start there, and the address stays as it is', (path, draft) => {
       installGoogle();
@@ -250,6 +249,20 @@ describe('inside Threads', () => {
       expect(screen.queryByText(/перенесуться/)).not.toBeInTheDocument();
       expect(window.location.pathname).toBe(path);
       expect(window.location.search).toBe('');
+    });
+
+    it('a completed add-borsch draft travels to the browser that can sign in', () => {
+      installGoogle();
+      window.history.replaceState(null, '', '/add-borsch/select-place/new');
+      sessionStorage.setItem('nb:quest-draft:add-borsch', JSON.stringify({
+        version: 2,
+        step: 13,
+        values: { overall: 8, meatType: 'Свинина', name: 'Борщ', price: '220', weight: '350', comment: '' },
+        context: { place: { name: 'Криївка', location: { lat: 49.84, lng: 24.03 } }, street: 'Ринок, 14', city: 'Львів', country: 'Україна' },
+      }));
+      renderAuth();
+      expect(screen.getByText(/а твої відповіді перенесуться разом зі сторінкою/)).toBeInTheDocument();
+      expect(new URL(window.location.href).searchParams.get('nb_handoff')).toMatch(/^[A-Za-z0-9_-]+$/);
     });
   });
 

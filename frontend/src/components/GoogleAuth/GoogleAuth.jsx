@@ -72,8 +72,8 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
     blockedRef.current = disabled;
 
     const inApp = useMemo(() => detectInAppBrowser(), []);
-    // Only a rating of a borshch on the map (or a bowl of one) travels with
-    // the link; everywhere else the panel says the person starts over there.
+    // A completed add flow or a rating of a borshch on the map (or a bowl of
+    // one) travels with the link; everywhere else the panel says to start over.
     const carry = useMemo(() => Boolean(inApp) && canHandoff(), [inApp]);
     // Somewhere (an iPad app with a desktop address, say) there is no way to
     // hand the page over by a link: no button that would do nothing.
