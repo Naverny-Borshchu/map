@@ -172,6 +172,17 @@ class MemoryApiTests(APITestCase):
         r = self.post(ip='', device='dev-1', text='Шостий спогад з того самого пристрою')
         self.assertEqual(r.json()['errors']['non_field_errors'], ['limit_day'])
 
+    @override_settings(MEMORY_NO_IP_VISIBLE_HOUR=2, MEMORY_LIMIT_DEVICE_DAY=100)
+    def test_without_addresses_a_flood_goes_to_a_person(self):
+        # nginx не передав адресу: вигадані пристрої не виведуть потоп на мапу
+        for i in range(2):
+            r = self.post(ip='', device=f'fake-{i}', text=f'Безадресний спогад {i}: Борщ з грибами')
+            self.assertEqual(r.json()['status'], 'visible')
+        r = self.post(ip='', device='fake-9', text='Третій безадресний спогад: Борщ з квасолею')
+        self.assertEqual(r.json()['status'], 'pending')
+        # людина з адресою цього не відчуває
+        self.assertEqual(self.post(ip='5.5.5.5', text='Спогад з адресою: Борщ на квасі').json()['status'], 'visible')
+
     def test_the_same_text_twice_is_a_duplicate(self):
         self.post()
         r = self.post(text='  Бабуся кидала галушки в БОРЩ лише в неділю!! ')

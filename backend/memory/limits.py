@@ -139,6 +139,17 @@ def global_state(model):
     return 'ok'
 
 
+def anonymous_surge(model, ip_hash):
+    """Без публічної IP людей нема чим розрізнити (пристрій клієнт називає сам).
+    Тоді понад MEMORY_NO_IP_VISIBLE_HOUR пінів за годину від таких «безадресних»
+    разом іде на перевірку людині: атака з вигаданими пристроями не потрапить
+    на мапу сама."""
+    if ip_hash:
+        return False
+    recent = model.objects.filter(ip_hash='', created_at__gte=_since(1)).count()
+    return recent >= setting('MEMORY_NO_IP_VISIBLE_HOUR', 60)
+
+
 def is_duplicate(model, ip_hash, device_hash, text_key):
     if not text_key:
         return False

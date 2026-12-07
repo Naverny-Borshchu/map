@@ -98,6 +98,8 @@ class MemoryPinsView(_Anonymous):
             reason = rules.hold_reason(data['text'], data['from_name'], data['to_name'], data['signature']) or ''
             if not reason and state == 'hold':
                 reason = 'сплеск: забагато пінів за годину'
+            if not reason and limits.anonymous_surge(MemoryPin, ip_hash):
+                reason = 'сплеск без IP-адрес: перевір nginx (X-Forwarded-For)'
         pin_status = MemoryPin.PENDING if reason else MemoryPin.VISIBLE
 
         pin = MemoryPin.objects.create(
