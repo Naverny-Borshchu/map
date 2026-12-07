@@ -15,6 +15,7 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     
     # API ендпоінти
+    path('api/memory/', include('memory.urls')),  # мапа пам'яті, без входу
     path('api/', include('core.urls')),
 ]
 

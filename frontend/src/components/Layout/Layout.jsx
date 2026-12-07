@@ -133,6 +133,17 @@ export const Layout = ({ children }) => {
     </div>
   );
 
+  // «Мапа памʼяті» (/pamyat) is a page people land on from a Threads post:
+  // one screen of its own, without the app's bars, the first-run intro or the
+  // bowl reminder in front of it. Its own header leads to the venues map.
+  if (location.pathname.startsWith('/pamyat')) {
+    return (
+      <div className="nb-shell">
+        <main className="nb-main">{children}</main>
+      </div>
+    );
+  }
+
   return (
     <div className={`${style.container} nb-shell`}>
       <Onboarding />
