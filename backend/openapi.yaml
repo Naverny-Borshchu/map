@@ -1155,6 +1155,140 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  /memory/start/:
+    get:
+      tags:
+        - Memory
+      summary: Квиток форми мапи памʼяті
+      description: Підписаний час. POST /memory/pins/ без квитка, з чужим, старшим за 6 год або молодшим за 3 с не приймається.
+      operationId: memoryStart
+      security: []
+      responses:
+        '200':
+          description: Квиток
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  ip_known: { type: boolean, description: чи бачить сервер публічну адресу людини (nginx передає X-Forwarded-For) }
+
+  /memory/pins/:
+    get:
+      tags:
+        - Memory
+      summary: Піни мапи памʼяті, які видно всім
+      operationId: listMemoryPins
+      security: []
+      responses:
+        '200':
+          description: До 2000 найновіших пінів і їх загальна кількість
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: { type: integer }
+                  results:
+                    type: array
+                    items: { $ref: '#/components/schemas/MemoryPin' }
+    post:
+      tags:
+        - Memory
+      summary: Поставити пін (без входу)
+      description: >
+        Ліміти: 3 на годину і 10 на добу з IP, 5 на добу з пристрою (X-Device-ID),
+        той самий текст за тиждень вважається дублікатом. Невидиме поле website
+        заповнює лише бот: відповідь 201, але нічого не пишеться.
+      operationId: createMemoryPin
+      security: []
+      parameters:
+        - in: header
+          name: X-Device-ID
+          schema: { type: string }
+          required: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from_name, from_lat, from_lng, text, token]
+              properties:
+                from_name: { type: string, maxLength: 80 }
+                from_lat: { type: number }
+                from_lng: { type: number }
+                to_name: { type: string, maxLength: 80 }
+                to_lat: { type: number, nullable: true }
+                to_lng: { type: number, nullable: true }
+                since: { type: integer, nullable: true, minimum: 1500, maximum: 2030 }
+                who: { type: string, enum: [babusya, prababusya, mama, tato, didus, rodyna, sam] }
+                text: { type: string, minLength: 10, maxLength: 280 }
+                signature: { type: string, maxLength: 40 }
+                lang: { type: string, enum: [uk, en] }
+                token: { type: string }
+                website: { type: string, description: Пастка для ботів, людина лишає порожнім }
+      responses:
+        '201':
+          description: Пін прийнято
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pin: { $ref: '#/components/schemas/MemoryPin' }
+                  status: { type: string, enum: [visible, pending] }
+        '400': { description: 'Помилки полів кодами: {"errors": {"text": ["link"]}}' }
+        '409': { description: Такий самий текст уже є (duplicate) }
+        '429': { description: Ліміт (limit_hour, limit_day) }
+        '503': { description: Забагато пінів від усіх за годину (busy) }
+
+  /memory/pins/{id}/:
+    get:
+      tags:
+        - Memory
+      summary: Один пін, якщо його видно всім
+      operationId: getMemoryPin
+      security: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Пін
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemoryPin' }
+        '404': { description: Немає або ще на перевірці }
+
+  /memory/pins/{id}/report/:
+    post:
+      tags:
+        - Memory
+      summary: Поскаржитись на пін
+      description: Одна скарга з одного IP. Після 3 скарг з різних IP пін ховається до рішення модератора. Після рішення модератора рахуються лише нові скарги. На пін, якого не видно, скарга не рахується.
+      operationId: reportMemoryPin
+      security: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, enum: [spam, offensive, fake, private, other] }
+      responses:
+        '201': { description: Скаргу враховано }
+        '200': { description: Ця людина вже скаржилась }
+        '202': { description: Не вдалося відрізнити людину або пін не видно; не враховано }
+
 components:
   parameters:
     pageParam:
@@ -1189,6 +1323,22 @@ components:
       example: "c4f2d26e-9b1b-4a21-9c8a-1a6d3c251234"
 
   schemas:
+    MemoryPin:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        from_name: { type: string }
+        from_lat: { type: number, description: округлено до сотих }
+        from_lng: { type: number }
+        to_name: { type: string }
+        to_lat: { type: number, nullable: true }
+        to_lng: { type: number, nullable: true }
+        since: { type: integer, nullable: true }
+        who: { type: string }
+        text: { type: string }
+        signature: { type: string }
+        created_at: { type: string, format: date-time }
+
     # ==========================================================================
     # Auth (Google + JWT)
     # ==========================================================================

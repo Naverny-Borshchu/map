@@ -59,3 +59,23 @@ describe('bottom navigation (NAV-203)', () => {
     expect(within(nav).getByRole('link', { name: 'Показати на мапі' })).toHaveAttribute('href', '/');
   });
 });
+
+// «Мапа памʼяті» is a landing page from Threads: nothing of the app in front of it.
+describe('the memory map page (/pamyat)', () => {
+  it('has no app bars and no first-run intro around it', () => {
+    useMediaQuery.mockReturnValue(false);
+    localStorage.setItem('lang', 'uk'); // and nb-intro-done is NOT set: a first visit
+    render(
+      <I18nProvider>
+        <UserProvider>
+          <MemoryRouter initialEntries={['/pamyat']}>
+            <Layout><p>memory page</p></Layout>
+          </MemoryRouter>
+        </UserProvider>
+      </I18nProvider>
+    );
+    expect(screen.getByText('memory page')).toBeInTheDocument();
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    expect(screen.queryByText('Показати Борщі поруч')).not.toBeInTheDocument();
+  });
+});

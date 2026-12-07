@@ -35,6 +35,9 @@ const TableCreate = lazy(() => import("./page/TableCreate").then((m) => ({ defau
 const TablePage = lazy(() => import("./page/TablePage").then((m) => ({ default: m.TablePage })));
 // «Я знаю, тут є Борщ» (stage 3): a short flow most visitors never open either
 const TipFlow = lazy(() => import("./page/TipFlow").then((m) => ({ default: m.TipFlow })));
+// «Мапа памʼяті Борщу»: its own screen with its own SVG map and data files,
+// loaded only when /pamyat is opened
+const MemoryMap = lazy(() => import("./page/MemoryMap").then((m) => ({ default: m.MemoryMap })));
 const tableScreen = (element) => (
   <Suspense fallback={<EmptyState loading />}>{element}</Suspense>
 );
@@ -75,6 +78,8 @@ export default function App() {
             <Route path="/t/:code" element={tableScreen(<TablePage />)} />
             {/* Оцінка Борщу 2.0, stage 3: «Я знаю, тут є Борщ», a grey bowl on the map */}
             <Route path="/tip/new" element={tableScreen(<TipFlow />)} />
+            <Route path="/pamyat" element={tableScreen(<MemoryMap />)} />
+            <Route path="/pamyat/:pinId" element={tableScreen(<MemoryMap />)} />
             <Route path="/profile" element={<Profile />} />
             <Route path="/profile/personal-information" element={<PersonalInfo />} />
             <Route path="/profile/added-borsches" element={<AddedBorschesPage />} />
