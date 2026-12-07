@@ -9,7 +9,10 @@ import {
 
 const KEY = 'nb:test:draft';
 
-beforeEach(() => sessionStorage.clear());
+beforeEach(() => {
+  clearSessionDraft(KEY);
+  sessionStorage.clear();
+});
 
 test('draft answers and current step survive a reload in sessionStorage', () => {
   writeSessionDraft(KEY, {
@@ -31,6 +34,18 @@ test('a submission can be claimed only once until failure releases it', () => {
   expect(claimSessionDraftSubmission(KEY)).toBe(false);
 
   releaseSessionDraftSubmission(KEY);
+  expect(claimSessionDraftSubmission(KEY)).toBe(true);
+});
+
+test('a submitting marker left by a reloaded page does not block the retry', () => {
+  // sessionStorage survives a reload, while the request and the in-memory
+  // lock from the old page do not. This used to leave Add Borsch stuck on its
+  // closing screen: claim returned false and no request or error followed.
+  writeSessionDraft(KEY, {
+    values: { overall: 9 },
+    submissionState: 'submitting',
+  });
+
   expect(claimSessionDraftSubmission(KEY)).toBe(true);
 });
 

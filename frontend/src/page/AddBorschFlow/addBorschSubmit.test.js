@@ -80,6 +80,19 @@ test('reuses a venue that is already in the catalogue, whatever its casing', asy
   expect(apis.placesAPI.create).not.toHaveBeenCalled();
 });
 
+test('a handed-off venue never trusts a hidden id or the legacy global name search', async () => {
+  const apis = makeApis({ placesAPI: { search: jest.fn().mockResolvedValue([{ id: 'wrong-city', name: 'Ватра' }]) } });
+  await submitAddBorsch({
+    place: { ...place, handoff: true }, street: 's', city: 'Київ', values,
+    progress: emptyProgress(), apis,
+  });
+  expect(apis.placesAPI.search).not.toHaveBeenCalled();
+  expect(apis.placesAPI.create).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'Ватра', city: 'Київ', latitude: 50.4, longitude: 30.5, via: 'add',
+  }));
+  expect(apis.placesAPI.create.mock.calls[0][0]).not.toHaveProperty('google_place_id');
+});
+
 test('a retry after a failed review does not create a second venue or borsch', async () => {
   const failing = makeApis({
     commentsAPI: { createByBorschId: jest.fn().mockRejectedValue(new Error('500')) },

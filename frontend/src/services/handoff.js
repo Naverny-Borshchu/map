@@ -1,20 +1,20 @@
 import { getDraft, importDraft, updateDraft, deleteDraft, draftIsNew } from './bowlDrafts';
-import { DRAFT_VERSION, readSessionDraft } from '../components/QuestFlow/sessionDraft';
+import { ADD_BORSCH_DRAFT_KEY, DRAFT_VERSION, readSessionDraft } from '../components/QuestFlow/sessionDraft';
 import { ratingSteps, restoreAnswers } from '../components/QuestFlow/answers';
 import { HANDOFF_PARAM } from '../utils/handoffParam';
 
 export { HANDOFF_PARAM };
 
 /**
- * Carrying a half-finished rating from the browser inside Threads/Instagram
- * to a real one.
+ * Carrying a completed add flow or a half-finished rating from the browser
+ * inside Threads/Instagram to a real one.
  *
  * Google does not sign anybody in from an in-app browser (utils/inAppBrowser),
  * and the answers live in that browser's sessionStorage, which Safari or
  * Chrome cannot see. So the «open in browser» link carries them in one query
  * parameter, and the other browser writes them back before the app renders.
  *
- * Photos are files and do not travel; a bowl arrives without its photo.
+ * Photos are files and do not travel; a bowl or add flow arrives without them.
  *
  * Anybody can write such a link, so what comes in is never trusted:
  *  - one draft only, the rating of the page the link opens (its key comes
@@ -23,8 +23,8 @@ export { HANDOFF_PARAM };
  *  - rebuilt from the known fields, so nothing malformed reaches storage;
  *  - a bowl only for a venue and a borshch the map already has, with their
  *    names read from the map, not from the link (bowlDrafts.importDraft);
- *  - and it never goes out unseen: the comment screen shows every answer
- *    with «Змінити відповіді» before the send (EvaluationsPage, QuestFlow).
+ *  - and it never goes out unseen: ratings are summarised before send; an add
+ *    flow restarts at its factual fields and then shows the rating summary.
  */
 const VERSION = 2;
 // The whole address, not just the parameter: nginx refuses a request line
@@ -56,11 +56,13 @@ const session = () => {
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * The rating a page holds: { key, kind, id } for /borsch/<id>/evaluations
- * and /bowl/<id>/rate, otherwise null. The only draft a link to this page
- * may carry or write.
+ * The draft a page holds. Ratings and bowls are keyed by their id; adding a
+ * borshch uses one fixed session key and carries a separately sanitised venue.
  */
 export const pageDraft = (pathname) => {
+  if (/^\/add-borsch\/select-place\/[^/]+\/?$/.test(pathname || '')) {
+    return { key: ADD_BORSCH_DRAFT_KEY, kind: 'add', id: null };
+  }
   let m = /^\/borsch\/([^/]+)\/evaluations\/?$/.exec(pathname || '');
   let kind = 'rate';
   if (!m) {
@@ -84,6 +86,60 @@ export const pageDraft = (pathname) => {
  * EvaluationsPage clamps again for the screens it really has.
  */
 const commentStep = () => 1 + ratingSteps().length;
+const addFactsStep = () => 1 + ratingSteps().length;
+const text = (value, max) => typeof value === 'string' ? Array.from(value.trim()).slice(0, max).join('') : '';
+const finite = (value, lo, hi) => Number.isFinite(Number(value)) && Number(value) >= lo && Number(value) <= hi
+  ? Number(value)
+  : null;
+const MEAT_TYPES = new Set(["Без м'яса", 'Курка', 'Свинина', 'Яловичина', 'Інше']);
+
+/** A complete add flow rebuilt from known fields. No server ids or progress
+ * cross browsers: a link must never choose an existing record or resume a
+ * partially written transaction on somebody else's account. */
+export const sanitizeAddDraft = (raw) => {
+  if (!isPlainObject(raw) || !isPlainObject(raw.values) || !isPlainObject(raw.context) || !isPlainObject(raw.context.place)) return null;
+  const p = raw.context.place;
+  const name = text(p.name, 80);
+  const city = text(raw.context.city, 100);
+  const lat = finite(p.location?.lat, -90, 90);
+  const lng = finite(p.location?.lng, -180, 180);
+  if (!name || !city || lat === null || lng === null) return null;
+
+  const values = {
+    ...restoreAnswers(raw.values),
+    meatType: MEAT_TYPES.has(raw.values.meatType) ? raw.values.meatType : null,
+    name: text(raw.values.name, 80),
+    price: text(String(raw.values.price ?? ''), 12),
+    weight: text(String(raw.values.weight ?? ''), 12),
+    comment: text(raw.values.comment, COMMENT_MAX),
+    photos: [],
+  };
+  if (!values.overall || !values.meatType || !values.name || !(Number(values.price) > 0) || !(Number(values.weight) > 0)) return null;
+
+  return {
+    version: DRAFT_VERSION,
+    // The rating is summarised before send; the venue title stays above it.
+    // Start at the first factual field so every hidden value from the
+    // untrusted link (meat, name, price, weight) is shown before sign-in.
+    step: addFactsStep(),
+    values,
+    context: {
+      place: {
+        name,
+        type: text(p.type, 80),
+        location: { lat, lng },
+        // External ids in a URL are untrusted too. This flag makes submission
+        // create/deduplicate by the visible name and coordinates instead of a
+        // hidden Google id or the legacy global name search.
+        handoff: true,
+      },
+      street: text(raw.context.street, 200),
+      city,
+      country: text(raw.context.country, 100),
+    },
+    handoff: true,
+  };
+};
 
 /**
  * A carried draft rebuilt from the fields a rating has, or null when there is
@@ -117,7 +173,12 @@ const packDraft = (saved) => {
 export const collectHandoff = (pathname = window.location.pathname) => {
   const target = pageDraft(pathname);
   if (!target) return null;
-  const draft = packDraft(readSessionDraft(target.key));
+  const saved = readSessionDraft(target.key);
+  if (target.kind === 'add') {
+    const add = sanitizeAddDraft(saved);
+    return add ? { v: VERSION, add } : null;
+  }
+  const draft = packDraft(saved);
   if (!draft) return null;
   if (target.kind === 'rate') return { v: VERSION, draft };
   const bowl = getDraft(target.id);
@@ -164,23 +225,27 @@ export const handoffUrl = (href = window.location.href, { maxLength = MAX_URL } 
   }
   if (!payload) return url.toString();
 
+  const payloadComment = payload.add ? payload.add.values.comment : payload.draft.comment;
   const build = (base, comment) => {
     const next = new URL(base.toString());
-    next.searchParams.set(HANDOFF_PARAM, toBase64Url(JSON.stringify({ ...payload, draft: { ...payload.draft, comment } })));
+    const body = payload.add
+      ? { ...payload, add: { ...payload.add, values: { ...payload.add.values, comment } } }
+      : { ...payload, draft: { ...payload.draft, comment } };
+    next.searchParams.set(HANDOFF_PARAM, toBase64Url(JSON.stringify(body)));
     return next.toString();
   };
   const fits = (s) => s.length <= maxLength;
 
-  const full = build(url, payload.draft.comment);
+  const full = build(url, payloadComment);
   if (fits(full)) return full;
 
   const bare = new URL(url.toString());
   bare.search = '';
-  const plain = build(bare, payload.draft.comment);
+  const plain = build(bare, payloadComment);
   if (fits(plain)) return plain;
 
   // the longest start of the comment that fits (by characters, not halves of one)
-  const chars = Array.from(payload.draft.comment);
+  const chars = Array.from(payloadComment);
   let lo = 0;
   let hi = chars.length;
   while (lo < hi) {
@@ -245,11 +310,23 @@ export const applyHandoff = ({ lookupBorsch = null, now = Date.now() } = {}) => 
   if (!isPlainObject(payload) || payload.v !== VERSION) return null;
 
   const target = pageDraft(url.pathname);
-  const draft = target ? sanitizeDraft(payload.draft) : null;
   const store = session();
-  if (!draft || !store) return { drafts: 0, bowl: false };
+  if (!target || !store) return { drafts: 0, bowl: false };
   if (readSessionDraft(target.key)) return { drafts: 0, bowl: false };
 
+  if (target.kind === 'add') {
+    const add = sanitizeAddDraft(payload.add);
+    if (!add) return { drafts: 0, bowl: false };
+    try {
+      store.setItem(target.key, JSON.stringify(add));
+    } catch (e) {
+      return { drafts: 0, bowl: false };
+    }
+    return { drafts: 1, bowl: false };
+  }
+
+  const draft = sanitizeDraft(payload.draft);
+  if (!draft) return { drafts: 0, bowl: false };
   let bowl = false;
   if (target.kind === 'bowl') {
     const had = getDraft(target.id, now);
