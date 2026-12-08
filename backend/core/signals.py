@@ -7,8 +7,9 @@ See `core.ratings` for why this is needed rather than relying on the viewset.
 from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 
-from .models import Borsch, Review
+from .models import Borsch, Review, Table
 from .ratings import recalculate_borsch_ratings
+from .tips import convert_tips_if_rated
 
 
 def _refresh(borsch_id):
@@ -24,6 +25,19 @@ def _refresh(borsch_id):
     borsch = Borsch.objects.filter(pk=borsch_id).first()
     if borsch is not None:
         recalculate_borsch_ratings(borsch)
+
+
+@receiver(post_save, sender=Borsch)
+def enqueue_duplicate_check(sender, instance, created, raw=False, **kwargs):
+    """
+    Новий Борщ у закладі, де вже є інші: AI подивиться, чи це не той самий
+    під іншою назвою (NAV-228, core.borsch_checks). На будь-якому шляху
+    створення: Стіл, додавання, миска, адмінка. Фікстури (raw) не чіпаємо.
+    """
+    if created and not raw:
+        from .borsch_checks import enqueue_new_borsch
+
+        enqueue_new_borsch(instance)
 
 
 @receiver(pre_save, sender=Review)
@@ -48,8 +62,38 @@ def refresh_on_review_save(sender, instance, **kwargs):
     if previous_id and previous_id != instance.borsch_id:
         _refresh(previous_id)
     _refresh(instance.borsch_id)
+    _convert_tips(instance.borsch_id)
+
+
+def _convert_tips(borsch_id):
+    """
+    The first public rating at a place turns its «тут є Борщ» tips into an
+    ordinary pin (core.tips). Same reasoning as the ratings: done here so every
+    path that writes a review (API, table, admin, import) gets it.
+    """
+    place_id = Borsch.objects.filter(pk=borsch_id).values_list('place_id', flat=True).first()
+    convert_tips_if_rated(place_id)
 
 
 @receiver(post_delete, sender=Review)
 def refresh_on_review_delete(sender, instance, **kwargs):
     _refresh(instance.borsch_id)
+
+
+@receiver(post_save, sender=Table)
+def refresh_on_table_save(sender, instance, created, **kwargs):
+    """
+    Closing a table (or flipping `blind` in the admin) changes which of its
+    reviews count publicly (core.ratings.public_reviews_q) without touching a
+    single review, so the Review signals above never fire. Recalculate every
+    borsch that has a review at this table.
+    """
+    if created:
+        return
+    borsch_ids = set(
+        Review.objects.filter(table=instance).values_list('borsch_id', flat=True)
+    )
+    for borsch_id in borsch_ids:
+        _refresh(borsch_id)
+    if borsch_ids:
+        convert_tips_if_rated(instance.place_id)

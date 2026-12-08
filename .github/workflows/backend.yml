@@ -28,7 +28,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          # той самий Python, що й на проді (Django 4.2 на 3.14 ламав адмінку)
+          python-version: '3.14'
           cache: 'pip'
           cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
@@ -40,8 +41,48 @@ jobs:
           DJANGO_SETTINGS_MODULE: naverny_borschu_api.settings_test
         run: pytest --tb=short
 
+  # Ті самі тести на PostgreSQL 16, як на проді. SQLite не виконує SELECT ... FOR
+  # UPDATE, тож помилки блокувань видно лише тут (24.11.2026, NAV-228: 500 на проді
+  # при зелених тестах на SQLite). Див. backend/naverny_borschu_api/settings_test_pg.py.
+  test-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nbtest
+          POSTGRES_PASSWORD: nbtest
+          POSTGRES_DB: nbtest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nbtest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pytest pytest-django
+      - name: Run tests on PostgreSQL
+        env:
+          DJANGO_SETTINGS_MODULE: naverny_borschu_api.settings_test_pg
+          NB_TEST_PG_HOST: 127.0.0.1
+          NB_TEST_PG_PORT: '5432'
+          NB_TEST_PG_USER: nbtest
+          NB_TEST_PG_PASSWORD: nbtest
+          NB_TEST_PG_NAME: nbtest
+        run: pytest --tb=short
+
   deploy:
-    needs: test
+    needs: [test, test-postgres]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     defaults:

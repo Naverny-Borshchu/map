@@ -1,11 +1,16 @@
 # Основні залежності для Django API проєкту
-django>=6.1.1,<7.0          # Django фреймворк
-djangorestframework>=3.18.1 # Django REST Framework для API
-djangorestframework-simplejwt>=5.3  # JWT (access/refresh) для API
-django-cors-headers>=4.9.0  # CORS підтримка
-google-auth>=2.58.0         # Верифікація Google ID token
-psycopg2-binary>=2.9.13      # PostgreSQL адаптер (опціонально, для production)
-pillow>=10.0              # Робота з зображеннями (фото борщів)
-pytest-django>=4.5        # Тестування Django проєкту
+# Прод працює на Python 3.14. Django 4.2 на 3.14 ламає адмінку (copy(Context)
+# падає з 'super' object has no attribute 'dicts'), тому Django 5.2 LTS:
+# Python 3.14 офіційно підтримується з 5.2.8. Нижні межі: версії з підтримкою
+# Django 5.2 і Python 3.14 (16.11.2026; simplejwt 5.5.1 остання, заявляє до
+# 3.13, тести на 3.14 зелені).
+django>=5.2.19,<5.3       # Django фреймворк (LTS до квітня 2028)
+djangorestframework>=3.17,<3.18     # Django REST Framework для API (3.18 міняє формат помилок many=True)
+djangorestframework-simplejwt>=5.5.1,<6  # JWT (access/refresh) для API
+django-cors-headers>=4.9,<5         # CORS підтримка
+google-auth>=2.29,<3      # Верифікація Google ID token
+psycopg2-binary>=2.9.11,<2.10       # PostgreSQL адаптер (2.9.11: перші колеса для Python 3.14)
+pillow>=11.3              # Робота з зображеннями (фото борщів; 11.3: перші колеса для 3.14)
+pytest-django>=4.12       # Тестування Django проєкту
 requests>=2.31.0
-whitenoise>=6.12.0
+whitenoise>=6.12.0,<7

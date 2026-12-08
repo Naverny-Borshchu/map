@@ -13,7 +13,13 @@ Safe to re-run: it only writes the borsches that are actually out of line.
 from django.core.management.base import BaseCommand
 
 from core.models import Borsch
-from core.ratings import RATING_FIELDS, compute_borsch_ratings, recalculate_borsch_ratings
+from core.ratings import (
+    RATING_FIELDS,
+    compute_borsch_profile,
+    compute_borsch_ratings,
+    counted_reviews,
+    recalculate_borsch_ratings,
+)
 
 
 class Command(BaseCommand):
@@ -31,10 +37,10 @@ class Command(BaseCommand):
         drifted = 0
         checked = 0
 
-        # chunk_size обовʼязковий для iterator() після prefetch_related() у Django 6
-        # (у 4.2 був лише deprecation-warning). 2000 — дефолт, що Django раніше
-        # підставляв сам; приймається і 4.2, і 6, тож фікс сумісний з обома.
-        for borsch in Borsch.objects.all().prefetch_related('reviews').iterator(chunk_size=2000):
+        # No prefetch: only the reviews that count publicly are averaged
+        # (core.ratings.public_reviews_q), so each borsch is one filtered
+        # query. A few hundred rows; this is a maintenance command.
+        for borsch in Borsch.objects.all().iterator(chunk_size=200):
             checked += 1
             wanted = compute_borsch_ratings(borsch)
             before = {field: getattr(borsch, field) for field in RATING_FIELDS}
@@ -42,14 +48,17 @@ class Command(BaseCommand):
             differs = any(
                 _q(wanted[field]) != _q(before[field]) for field in RATING_FIELDS
             )
-            if not differs:
+            # «Який він» (Borsch.profile) рахується разом із середніми.
+            profile_differs = borsch.profile != compute_borsch_profile(borsch)
+            if not differs and not profile_differs:
                 continue
 
             drifted += 1
             self.stdout.write(
                 f"{borsch.name[:45]!r} @ {borsch.place} "
-                f"({borsch.reviews.count()} review(s)): "
+                f"({counted_reviews(borsch).count()} review(s)): "
                 f"overall {_q(before['overall_rating'])} -> {_q(wanted['overall_rating'])}"
+                + (" (profile)" if profile_differs else "")
             )
             if not dry_run:
                 recalculate_borsch_ratings(borsch)
