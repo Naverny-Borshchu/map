@@ -10,6 +10,8 @@ info:
     - Відгуки та оцінки (Reviews)
     - Профілі користувачів (User Profiles)
     - Обрані борщі (Favorites)
+    - «Стіл»: спільна оцінка на застіллі (Tables)
+    - «Я знаю, тут є Борщ» (Tips)
     
     ## Авторизація
     Реєстрація та вхід — через **Google Sign-In**: клієнт надсилає `id_token` на
@@ -44,6 +46,24 @@ tags:
     description: Довідник типів закладів
   - name: Users
     description: Користувачі системи
+  - name: Photo moderation
+    description: |
+      Перевірка нових фото від людей (NAV-218): черга, файл, рішення. Лише staff або користувач із
+      правом `core.moderate_photos` (сторож фото ходить із `Authorization: Service <ключ>`).
+  - name: Borsch checks
+    description: |
+      AI-перевірка Борщів (NAV-228): новий Борщ у закладі з іншими Борщами (чи не двійник) і нові
+      назви від людей. Лише staff або користувач із правом `core.moderate_borsches` (сторож
+      двійників ходить тим самим сервісним ключем, що й сторож фото).
+  - name: Tips
+    description: |
+      «Я знаю, тут є Борщ»: сіра миска на мапі. Найкоротший внесок, без оцінки й ціни;
+      інші підтверджують «так, є» чи «вже нема», перша оцінка робить її звичайною міткою.
+  - name: Tables
+    description: |
+      «Стіл»: спільна оцінка на застіллі чи дегустації. Ведучий створює стіл і
+      показує QR, гості оцінюють лише смак (з акаунтом або з ім'ям), ведучий
+      закриває стіл і бачить підсумок.
 
 paths:
   /auth/google/:
@@ -198,6 +218,11 @@ paths:
             type: string
             maxLength: 255
           example: "Пузата Хата"
+        - name: google_place_id
+          in: query
+          description: Заклад з цим Google Place ID («цей заклад з Google у нас уже є?»)
+          schema:
+            type: string
         - name: city
           in: query
           description: Фільтр по місту
@@ -247,9 +272,20 @@ paths:
         - Places
       summary: Створити новий заклад
       description: |
-        Створює новий заклад. **Вимагає авторизації.**
+        Створює новий заклад або повертає наявний. **Вимагає авторизації.**
         
-        Усі поля обов'язкові для заповнення.
+        Усі поля обов'язкові, крім `type` і `google_place_id`.
+        
+        **Місто й країна українською (з 14.11.2026).** Відоме місто з будь-якого написання
+        (`Berlin`, `Kyiv`, `Lisboa`, `Tel Aviv-Yafo`, `Rīga`...) зберігається українською, а
+        країна стає країною цього міста, навіть якщо прийшла «Україна». Відома країна теж
+        українською. Невідоме лише чиститься: пробіли, апостроф (’ ʼ ‘ ` стають ').
+        
+        **Без дублів (з 14.11.2026).** Наявний заклад повертається (`200`, `reused: true`),
+        якщо є заклад з тим самим `google_place_id`, або (без id чи з новим id) заклад з
+        тією самою назвою ближче ніж 50 м (назви порівнюються без регістру, лапок і
+        розділових знаків). Тоді наявному закладу, якщо в нього ще нема Google ID,
+        дописується надісланий. Новий заклад: `201`, `reused: false`.
       operationId: createPlace
       requestBody:
         required: true
@@ -268,9 +304,21 @@ paths:
                   country: "Україна"
                   city: "Київ"
                   type: "RESTAURANT"
+              from-google:
+                summary: Заклад з Google Places
+                value:
+                  name: "Криївка"
+                  address: "пл. Ринок, 14"
+                  location_lat: 49.8419
+                  location_lng: 24.0322
+                  country: "Україна"
+                  city: "Львів"
+                  google_place_id: "ChIJN1t_tDeuEmsRUsoyG83frY4"
       responses:
+        '200':
+          description: "Такий заклад уже є, повернуто наявний (`reused: true`)"
         '201':
-          description: Заклад успішно створено
+          description: "Заклад успішно створено (`reused: false`)"
           content:
             application/json:
               schema:
@@ -323,9 +371,12 @@ paths:
         - Places
       summary: Оновити заклад
       description: |
-        Часткове оновлення закладу. **Вимагає авторизації.**
+        Часткове оновлення закладу. **Лише модератор (staff).**
         
-        Всі поля необов'язкові (часткове оновлення).
+        Всі поля необов'язкові (часткове оновлення). Назва, адреса, координати,
+        місто, країна й тип закладу: звичайний акаунт отримує `403` (з 14.11.2026).
+        Місто й країна нормалізуються так само, як при створенні; відоме місто
+        визначає й країну.
       operationId: updatePlace
       parameters:
         - $ref: '#/components/parameters/idParam'
@@ -352,6 +403,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -362,9 +415,10 @@ paths:
         - Places
       summary: Видалити заклад
       description: |
-        Видаляє заклад. **Вимагає авторизації.**
+        Видаляє заклад. **Лише модератор (staff).** Звичайний акаунт отримує `403`.
+        `PUT` (повне перезаписування) так само лише для staff; для змін полів є `PATCH`.
         
-        Разом із закладом видаляються всі пов'язані борщі.
+        Разом із закладом видаляються всі пов'язані борщі та їхні оцінки.
       operationId: deletePlace
       parameters:
         - $ref: '#/components/parameters/idParam'
@@ -373,6 +427,8 @@ paths:
           description: Заклад успішно видалено
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -468,9 +524,18 @@ paths:
       description: |
         Створює новий борщ для закладу. **Вимагає авторизації.**
         
-        Обов'язкові поля: `place`, `name`, `type_meat`, `price_uah`, `weight_grams`.
+        Обов'язкові поля: `place`, `name` (`type_meat` за замовчуванням `other`).
         
         Рейтинги ініціалізуються нулями.
+        
+        `price_uah` і `weight_grams` необов'язкові (з 14.11.2026): відсутнє поле чи `0`
+        означає «невідомо», зберігається 0, а `*_confirmed_at` лишається `null`, тож
+        `*_needs_confirmation` = `true` і застосунок спитає після того, як людина поїла.
+        Від'ємне значення: `400`.
+        
+        `photo_urls` при створенні задає лише модератор (staff): непорожній список від
+        звичайного акаунта дає `403`, і борщ не створюється. Порожній список чи відсутнє
+        поле працюють як раніше. Фото додавайте через `upload_photo`.
       operationId: createBorsch
       requestBody:
         required: true
@@ -520,6 +585,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: Заклад не знайдено
           content:
@@ -549,6 +616,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Borsch'
+        '301':
+          description: |
+            Цей Борщ злито з його двійником (NAV-228). `Location` веде на Борщ, у який злили
+            (відносний шлях, той самий хост), тіло `{merged_into, detail}`. POST `upload_photo`,
+            `confirm_facts`, `rename` і `POST /reviews/` зі старим id діють на той Борщ.
+          headers:
+            Location:
+              schema: {type: string, example: "/api/borsches/5504ad83-7b34-46c1-b7f3-b2eb9a1ae4d9/"}
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -562,6 +637,22 @@ paths:
         Часткове оновлення борщу. **Вимагає авторизації.**
         
         Дозволяє оновлювати основні атрибути (не рейтинги).
+        
+        **Хто що може (з 14.11.2026):** будь-хто з акаунтом лише `price_uah` і
+        `weight_grams`; `name`, `type_meat`, `photo_urls` (і `place`) лише модератор
+        (staff). Якщо в тілі звичайного акаунта є хоч одне з цих полів, увесь запит
+        отримує `403`, нічого не записується. Фото додавайте через `upload_photo`,
+        ціну й грамовку можна й через `confirm_facts`.
+        
+        **Виняток (з 14.11.2026): автор обирає тип м'яса один раз.** Той, хто додав борщ
+        (`created_by_me: true`), може надіслати PATCH **лише** з `type_meat`, поки він
+        `other`, і лише один із `no_meat`, `chicken`, `pork`, `beef`. Після цього поле знову
+        лише для staff. Не автор, уже обраний тип, інші поля в тілі чи `other` / невідомий
+        код: `403`. Коли питати, каже `meat_editable` у борщі.
+        
+        `price_uah` і `weight_grams` тут факт: надіслане значення (навіть те саме)
+        ставить `price_confirmed_at` / `weight_confirmed_at` = зараз. Значення має бути
+        більше 0, стерти його не можна (`400`). Відповідь: борщ цілком, як у `GET`.
       operationId: updateBorsch
       parameters:
         - $ref: '#/components/parameters/idParam'
@@ -573,10 +664,14 @@ paths:
               $ref: '#/components/schemas/BorschUpdate'
             examples:
               example-1:
-                summary: Приклад оновлення
+                summary: Вписати ціну й грамовку (будь-хто з акаунтом)
+                value:
+                  price_uah: 185.00
+                  weight_grams: 350
+              example-2:
+                summary: Перейменувати (лише staff)
                 value:
                   name: "Борщ з пампушками (оновлено)"
-                  price_uah: 380.00
       responses:
         '200':
           description: Борщ успішно оновлено
@@ -588,6 +683,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -598,7 +695,8 @@ paths:
         - Borsches
       summary: Видалити борщ
       description: |
-        Видаляє борщ. **Вимагає авторизації.**
+        Видаляє борщ. **Лише модератор (staff).** Звичайний акаунт отримує `403`.
+        `PUT` (повне перезаписування) так само лише для staff; для змін полів є `PATCH`.
         
         Разом із борщем видаляються всі пов'язані відгуки.
       operationId: deleteBorsch
@@ -609,10 +707,129 @@ paths:
           description: Борщ успішно видалено
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/ServerError'
+
+  /borsches/{id}/confirm_facts/:
+    post:
+      tags:
+        - Borsches
+      summary: Вписати чи підтвердити ціну й грамовку
+      description: |
+        Одна відповідь на питання «Ціна досі 185 грн?». **Вимагає авторизації.**
+        
+        - `price_uah` / `weight_grams`: нове значення. Заповнює відсутнє (0) або
+          замінює старе, дата стає «зараз». Має бути більше 0.
+        - `confirm`: значення лишається, людина підтвердила, що воно досі таке.
+          `true` означає всі вже вписані факти (окрім тих, що надіслані тут же
+          новим значенням), список (`["price"]`, `["weight"]`) обирає, які саме.
+          Підтвердити відсутнє значення не можна (`400`).
+        
+        Значення не стирається ніколи. Відповідь: борщ цілком.
+      operationId: confirmBorschFacts
+      parameters:
+        - $ref: '#/components/parameters/idParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BorschConfirmFacts'
+            examples:
+              yes:
+                summary: «Так, досі 185 грн»
+                value:
+                  confirm: ["price"]
+              other-price:
+                summary: «Ні, інша»
+                value:
+                  price_uah: 210
+              fill-missing:
+                summary: Вписати відсутню грамовку й підтвердити ціну
+                value:
+                  weight_grams: 350
+                  confirm: true
+      responses:
+        '200':
+          description: Факти записано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Borsch'
+        '400':
+          description: |
+            Нема що записати, значення не більше 0, або підтверджується значення,
+            якого нема.
+          content:
+            application/json:
+              examples:
+                missing:
+                  value:
+                    confirm: ["Немає грамовки, щоб її підтвердити: надішліть значення."]
+                nothing:
+                  value:
+                    non_field_errors: ["Немає що записати: надішліть price_uah, weight_grams або confirm."]
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /borsches/{id}/rename/:
+    post:
+      tags:
+        - Borsches
+      summary: Нова назва Борщу (як у меню)
+      description: |
+        **Вимагає авторизації.** Від staff назва змінюється одразу (`200`). Від решти: у чергу
+        AI (`202`), назва зміниться, коли сторож пропустить (назва того самого Борщу, не іншої
+        страви, не оцінка, не жарт, не російською). Повтор від тієї самої людини для того самого
+        Борщу оновлює її пропозицію; у черзі одночасно до 5 пропозицій на людину.
+        Назва: один рядок, від 3 до 120 символів, пробіли стискаються.
+      operationId: renameBorsch
+      parameters:
+        - $ref: '#/components/parameters/idParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, maxLength: 120, example: "Справжній київський борщ з грибами та мʼясною пампушкою"}
+      responses:
+        '200':
+          description: Змінено одразу (staff)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, enum: [renamed]}
+                  borsch: {$ref: '#/components/schemas/Borsch'}
+        '202':
+          description: На перевірці AI
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, enum: [pending]}
+                  check_id: {type: string, format: uuid}
+                  name: {type: string}
+                  message: {type: string}
+        '400':
+          description: "Назва порожня, закоротка, задовга чи та сама (`code: too_short | too_long | same`)"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          description: "Забагато пропозицій у черзі (`code: too_many`)"
 
   /borsches/{id}/upload_photo/:
     post:
@@ -622,9 +839,12 @@ paths:
       description: |
         Завантажує фото для борщу. **Вимагає авторизації.**
         
-        Приймає `multipart/form-data` з полем `photo`.
+        Приймає `multipart/form-data` з полем `photo`: лише JPEG, PNG або HEIC/HEIF (тип за вмістом).
         
-        Фото зберігається у медіа-директорію, URL додається до списку `photo_urls`.
+        **З 16.11.2026 (NAV-218) фото від звичайного акаунта спершу на перевірці:** `202`
+        `{photo_id, status: "pending", message}`, файл лежить поза публічною текою, `photo_urls` не
+        змінюється, доки модератор (AI-сторож чи staff) не схвалить (`/photo-moderation/`). Від staff,
+        або коли `PHOTO_MODERATION` вимкнено, як і раніше: `201`, URL одразу в `photo_urls`.
       operationId: uploadBorschPhoto
       parameters:
         - $ref: '#/components/parameters/idParam'
@@ -647,6 +867,12 @@ paths:
                 value:
                   photo: "<binary file: borsch-photo.png>"
       responses:
+        '202':
+          description: Фото від звичайного акаунта прийнято на перевірку
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoPending'
         '201':
           description: Фото успішно завантажено
           content:
@@ -748,7 +974,20 @@ paths:
       description: |
         Створює новий відгук для борщу. **Вимагає авторизації.**
         
-        Всі оцінки обов'язкові для заповнення (діапазон 0-10).
+        **Одна оцінка на людину на Борщ (з 16.11.2026):** повторна оцінка того самого Борщу поза Столом
+        оновлює наявну (`200`, `updated: true`), нова: `201`, `updated: false`. **Не більше
+        `DAILY_REVIEW_LIMIT` (2) нових оцінок за календарний день за київським часом:** понад це `429`
+        `code: daily_limit`; оновлення, оцінки за Столом і staff не рахуються й не обмежуються. Перевірити
+        заздалегідь: `GET /reviews/today/`.
+        
+        **Дві схеми (з 16.11.2026, «Оцінювання 3.0»):**
+        - без `scheme` (або `2`): усі сім оцінок `rating_*` і `overall_rating` обов'язкові
+          (діапазон 0-10), як і раніше; поля нової схеми тоді не приймаються (`400`);
+        - `scheme: 3`: поля нової схеми, усі необов'язкові (пропуск = відсутнє або `null`),
+          `overall_rating` 1–10 обов'язкове. Старі `rating_*` сервер заповнює сам за таблицею
+          (м'ясо: середнє кількості 4/7/10 і смаку ×2, «нема» = null; буряк: середнє 3/6/10 і
+          відчуття ×2; густина як є; сіль 1–8 як є, 9 → 10; подача й післясмак ×2), клієнтські
+          ігнорує. При `meat_amount` 0 `meat_taste` має бути `null`.
         
         Після створення відгуку автоматично перераховуються рейтинги борщу.
       operationId: createReview
@@ -772,6 +1011,28 @@ paths:
                   rating_serving: 10
                   overall_rating: 9
       responses:
+        '200':
+          description: |
+            У цієї людини вже є оцінка цього Борщу поза Столом: її оновлено на місці (`updated: true`).
+            `created_at` і позначка модерації лишаються, `updated_at` оновлюється. Нових балів за це нема.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ReviewCreate'
+                  - type: object
+                    properties:
+                      updated: {type: boolean, example: true}
+        '429':
+          description: "Нова оцінка понад денний ліміт (`code: daily_limit`), або загальний тротл"
+          headers:
+            Retry-After:
+              schema: {type: integer}
+              description: Секунд до наступної півночі за Києвом
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DailyLimitError'
         '201':
           description: Відгук успішно створено
           content:
@@ -815,6 +1076,40 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  /reviews/today/:
+    get:
+      tags:
+        - Reviews
+      summary: Скільки нових оцінок сьогодні ще можна
+      description: |
+        З акаунтом або з `?temp_user_id=` для гостя (та сама людина, що й у створенні). Рахуються нові оцінки
+        поза Столом за календарний день за київським часом. `already_rated`: ця людина вже має оцінку цього
+        Борщу поза Столом, тож нова оцінка його лише оновить і дозволена навіть на ліміті. Для staff і коли
+        ліміт вимкнено (`DAILY_REVIEW_LIMIT=0`): `limit` і `remaining` = `null`.
+      operationId: reviewsToday
+      parameters:
+        - name: borsch
+          in: query
+          required: false
+          schema: {type: string, format: uuid}
+        - name: temp_user_id
+          in: query
+          required: false
+          description: Для гостя без акаунта
+          schema: {type: string}
+      responses:
+        '200':
+          description: Стан на сьогодні
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewsToday'
+              examples:
+                one-left:
+                  value: {count: 1, limit: 2, remaining: 1, resets_at: "2026-11-17T00:00:00+02:00", already_rated: false}
+        '400':
+          description: "Нема ні входу, ні `temp_user_id` (`code: no_identity`), або `borsch` не id"
+
   /reviews/{id}/:
     get:
       tags:
@@ -843,7 +1138,10 @@ paths:
       description: |
         Оновлення відгуку. **Вимагає авторизації.**
         
-        Дозволяє оновлювати повідомлення та оцінки.
+        Дозволяє оновлювати повідомлення та оцінки. Для оцінки схеми 3 (або з `scheme: 3` у
+        тілі) надіслані поля нової схеми зливаються з наявними, і `rating_*` сервер перераховує;
+        клієнтські `rating_*` ігноруються. Оцінка схеми 2 оновлюється, як і раніше
+        (`rating_*` не можна зробити `null`).
         
         Після оновлення автоматично перераховуються рейтинги борщу.
       operationId: updateReview
@@ -962,7 +1260,8 @@ paths:
       description: |
         Оновлює профіль авторизованого користувача.
         
-        Дозволяє редагувати: `given_name`, `email`, `country`.
+        Дозволяє редагувати: `given_name`, `country`. Пошта лише для читання:
+        її оновлює тільки вхід через Google.
         
         **Вимагає авторизації.**
       operationId: updateCurrentUserProfile
@@ -977,7 +1276,6 @@ paths:
                 summary: Приклад оновлення профілю
                 value:
                   given_name: "Марта"
-                  email: "newemail@gmail.com"
                   country: "Україна"
       responses:
         '200':
@@ -1103,7 +1401,10 @@ paths:
       tags:
         - Users
       summary: Отримати список користувачів
-      description: Повертає список користувачів (тільки читання)
+      description: |
+        Повертає список користувачів (тільки читання).
+        
+        **Тільки для staff** (віддає пошту): анонімно 401, звичайному користувачу 403.
       operationId: listUsers
       parameters:
         - $ref: '#/components/parameters/pageParam'
@@ -1139,7 +1440,10 @@ paths:
       tags:
         - Users
       summary: Отримати користувача по ID
-      description: Повертає детальну інформацію про користувача
+      description: |
+        Повертає детальну інформацію про користувача.
+        
+        **Тільки для staff** (віддає пошту): анонімно 401, звичайному користувачу 403.
       operationId: retrieveUser
       parameters:
         - $ref: '#/components/parameters/idParam'
@@ -1154,6 +1458,818 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/ServerError'
+
+  /tables/:
+    get:
+      tags:
+        - Tables
+      summary: Мої столи
+      description: |
+        Столи, де поточний користувач ведучий, від нових до старих. **Вимагає авторизації.**
+      operationId: listMyTables
+      parameters:
+        - $ref: '#/components/parameters/pageParam'
+        - $ref: '#/components/parameters/pageSizeParam'
+      responses:
+        '200':
+          description: Сторінка столів
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTableList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags:
+        - Tables
+      summary: Створити стіл
+      description: |
+        Ведучий один раз обирає заклад і борщі (з ціною й грамовкою, якщо знає)
+        і отримує код для QR та посилання. **Вимагає авторизації.** Ліміт: 20 столів на добу.
+        
+        Кожен пункт `borsches`: або `{"id"}` наявного борщу цього закладу, або
+        `{"name"}` нового (якщо в закладі вже є борщ з такою назвою, без огляду
+        на регістр і пробіли, береться він, дубль не створюється). `price_uah` /
+        `weight_grams` пишуться в борщ як факт (див. `confirm_facts`). Від 1 до 10
+        борщів, номери 1, 2, 3... за порядком у списку.
+        
+        Відповідь така сама, як `GET /tables/{code}/` для ведучого.
+      operationId: createTable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TableCreate'
+            examples:
+              tasting:
+                summary: Дегустація трьох борщів наосліп
+                value:
+                  place: "c4f2d26e-9b1b-4a21-9c8a-1a6d3c251234"
+                  title: "День борщу у Львові"
+                  blind: true
+                  borsches:
+                    - id: "b1a2c3d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d"
+                      price_uah: 185
+                      weight_grams: 350
+                    - id: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+                    - name: "Борщ з чорносливом"
+                      type_meat: pork
+                      price_uah: 210
+      responses:
+        '201':
+          description: Стіл створено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableDetail'
+        '400':
+          description: |
+            Заклад не знайдено, борщ з іншого закладу, порожній список, понад 10
+            борщів, дубль, або пункт без `id` і без `name`.
+          content:
+            application/json:
+              examples:
+                foreign:
+                  value:
+                    borsches: [{"id": ["Такого борщу нема в цьому закладі."]}]
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          description: Забагато столів за добу
+
+  /tables/{code}/:
+    get:
+      tags:
+        - Tables
+      summary: Стіл за кодом
+      description: |
+        Публічно, за кодом з QR чи посилання (регістр не важливий).
+        
+        - Стіл наосліп і відкритий: усім, крім ведучого і staff, `borsches[].borsch`
+          дорівнює `null` (лише номер, без id, назви, ціни й фото), `names_hidden: true`.
+          Після закриття назви бачать усі.
+        - `borsches[].raters` (хто саме оцінив) є лише у відповіді ведучому.
+        - `me`: власні оцінки того, хто дивиться. Для гостя потрібен заголовок
+          `X-Table-Guest-Token`; без нього `me` = `null`.
+      operationId: retrieveTable
+      parameters:
+        - $ref: '#/components/parameters/tableCodeParam'
+        - $ref: '#/components/parameters/tableGuestTokenHeader'
+      responses:
+        '200':
+          description: Стіл
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableDetail'
+              examples:
+                blind-guest:
+                  summary: Гість за відкритим столом наосліп
+                  value:
+                    code: "K7M2QX"
+                    share_url: "https://map.navernyborshchu.com/t/K7M2QX"
+                    title: "День борщу у Львові"
+                    status: open
+                    blind: true
+                    names_hidden: true
+                    is_host: false
+                    host_name: "Андрій"
+                    created_at: "2026-11-21T13:00:00+02:00"
+                    closed_at: null
+                    place: {id: "c4f2d26e-9b1b-4a21-9c8a-1a6d3c251234", name: "Ватра", address: "пл. Ринок, 1", city: "Львів", latitude: 49.8417, longitude: 24.0315}
+                    borsches:
+                      - {position: 1, borsch: null, rated_count: 11}
+                      - {position: 2, borsch: null, rated_count: 9}
+                      - {position: 3, borsch: null, rated_count: 9}
+                    progress: {raters_total: 11, raters_complete: 9, guests_total: 7, guest_limit: 40}
+                    me:
+                      kind: guest
+                      name: "Оля"
+                      rated_positions: [1, 2]
+                      reviews: []
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /tables/{code}/reviews/:
+    post:
+      tags:
+        - Tables
+      summary: Оцінити борщ за столом
+      description: |
+        Оцінка одного борщу відкритого столу, за номером (`position`), а не за id:
+        за столом наосліп id гостю невідомий.
+        
+        - **З акаунтом**: оцінка від імені користувача; `guest_name` і `guest_token` ігноруються.
+        - **Гість без акаунта**: перша оцінка потребує `guest_name` (до 40 символів, без
+          посилань) і повертає `guest_token`. Його треба зберегти (наприклад, у
+          localStorage) і надсилати далі заголовком `X-Table-Guest-Token` (або полем
+          `guest_token`): так гість оцінює решту борщів і змінює свої оцінки, не
+          вводячи ім'я знову. На сервері зберігається лише хеш токена.
+        - Одна людина (акаунт або токен) оцінює кожен борщ столу один раз: повторний
+          запит оновлює оцінку (`200`, `created: false`), перший створює (`201`).
+        - Ліміти: до 40 гостей без акаунта на стіл; нові гості з однієї адреси,
+          усі оцінки з однієї адреси й оцінки однієї людини мають власні ліміти за годину.
+        - `review.counts_publicly`: чи входить оцінка в публічний рейтинг уже зараз
+          (з акаунтом за столом не наосліп: так; гість або стіл наосліп: після закриття).
+      operationId: rateAtTable
+      parameters:
+        - $ref: '#/components/parameters/tableCodeParam'
+        - $ref: '#/components/parameters/tableGuestTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TableReviewInput'
+            examples:
+              first-guest:
+                summary: Гість оцінює перший борщ
+                value:
+                  position: 1
+                  guest_name: "Оля"
+                  rating_salt: 7
+                  rating_meat: 8
+                  rating_beet: 9
+                  rating_density: 6
+                  rating_aftertaste: 8
+                  rating_serving: 9
+                  overall_rating: 8
+                  message: "Найкращий за столом"
+      responses:
+        '200':
+          description: Наявну оцінку оновлено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableReviewResult'
+        '201':
+          description: Оцінку створено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableReviewResult'
+              examples:
+                guest:
+                  value:
+                    created: true
+                    review:
+                      id: "8d0c3b4e-1f2a-4b5c-9d6e-7f8091a2b3c4"
+                      position: 1
+                      rating_salt: "7.0"
+                      rating_meat: "8.0"
+                      rating_beet: "9.0"
+                      rating_density: "6.0"
+                      rating_aftertaste: "8.0"
+                      rating_serving: "9.0"
+                      overall_rating: "8.0"
+                      message: "Найкращий за столом"
+                      guest_name: "Оля"
+                      counts_publicly: false
+                      created_at: "2026-11-21T13:20:00+02:00"
+                      updated_at: "2026-11-21T13:20:00+02:00"
+                    rated_positions: [1]
+                    guest_token: "example-guest-token"
+        '400':
+          description: |
+            Невалідні оцінки (0..10, один знак після коми), нема борщу з таким номером
+            (`code: unknown_position`), гість без імені чи з поганим іменем
+            (`code: guest_name`), пошкоджений токен (`code: bad_guest_token`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableError'
+              examples:
+                name:
+                  value:
+                    error: "Як тебе звати? Ім'я потрібне, щоб ведучий бачив, хто вже оцінив."
+                    code: guest_name
+        '403':
+          description: "За столом уже 40 гостей без акаунта (`code: guest_limit`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: "Стіл закрито (`code: table_closed`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableError'
+        '429':
+          description: Перевищено ліміт оцінок
+
+  /tables/{code}/claim/:
+    post:
+      tags:
+        - Tables
+      summary: Забрати свої гостьові оцінки на акаунт
+      description: |
+        Гість оцінив за столом, потім увійшов: його оцінки за **цим** столом переходять на
+        акаунт. **Вимагає авторизації** плюс токен гостя в заголовку `X-Table-Guest-Token`
+        (той самий, що застосунок шле в оцінках; або поле `guest_token`). Ліміт: 30 на годину.
+        
+        - Переноситься лише те, що цей токен оцінив за цим столом. Оцінка стає звичайною
+          оцінкою акаунта: `user` = акаунт, `guest_name` прибирається (тепер ім'я з профілю).
+        - Якщо акаунт уже має свою оцінку того самого борщу за цим столом, лишається
+          його власна, а гостьова видаляється (`dropped`): одна людина оцінює борщ за
+          столом один раз.
+        - Працює і для відкритого, і для закритого столу.
+        - Повторний виклик тим самим акаунтом нічого не переносить: `200`, нулі.
+        - Токен, якого за цим столом нема (або вже забраний іншим акаунтом): `404`,
+          однаково, без підказки, чи є він деінде. Без токена чи пошкоджений: `400`.
+        - Рейтинг зачеплених борщів перераховується одразу: за відкритим столом не
+          наосліп оцінка з акаунтом публічна відразу (гостьова ставала б лише після
+          закриття); стіл наосліп, як і раніше, нічого не показує до закриття. Перша
+          публічна оцінка в закладі закриває підказки «тут є Борщ» (`converted`).
+      operationId: claimTableGuestReviews
+      parameters:
+        - $ref: '#/components/parameters/tableCodeParam'
+        - $ref: '#/components/parameters/tableGuestTokenHeader'
+      responses:
+        '200':
+          description: Перенесено (або нічого переносити, якщо вже забрано)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableClaimResult'
+              examples:
+                moved:
+                  value:
+                    moved: 2
+                    dropped: 1
+                    table: "K7M2QX"
+        '400':
+          description: "Нема токена чи він пошкоджений (`code: bad_guest_token`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: "Стола нема, або за ним нема оцінок з цим токеном (`code: guest_not_found`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableError'
+        '429':
+          description: Забагато спроб
+
+  /tables/{code}/close/:
+    post:
+      tags:
+        - Tables
+      summary: Закрити стіл
+      description: |
+        Лише ведучий або staff. Після закриття оцінки не приймаються, назви борщів
+        столу наосліп відкриваються всім, підсумок стає публічним, а оцінки гостей
+        входять у публічний рейтинг борщів. Повторне закриття нічого не змінює (`200`).
+        Відповідь така сама, як `GET /tables/{code}/`.
+      operationId: closeTable
+      parameters:
+        - $ref: '#/components/parameters/tableCodeParam'
+      responses:
+        '200':
+          description: Стіл закрито
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: "Не ведучий (`code: not_host`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /tables/{code}/results/:
+    get:
+      tags:
+        - Tables
+      summary: Підсумок столу
+      description: |
+        Після закриття публічно; поки стіл відкритий, лише ведучому і staff (решта
+        отримує `403`, `code: table_open`).
+        
+        Середні по кожному критерію й загальна, по кожному борщу й по столу,
+        кількість людей і найсуперечливіший критерій: серед шести критеріїв той,
+        де стандартне відхилення оцінок найбільше (від 2 оцінок; `null`, якщо всі
+        одностайні). Середні округлені до 0,1, відхилення до 0,01; це числа, не рядки.
+      operationId: tableResults
+      parameters:
+        - $ref: '#/components/parameters/tableCodeParam'
+      responses:
+        '200':
+          description: Підсумок
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableResults'
+              examples:
+                closed:
+                  value:
+                    code: "K7M2QX"
+                    title: "День борщу у Львові"
+                    status: closed
+                    blind: true
+                    names_hidden: false
+                    closed_at: "2026-11-21T15:00:00+02:00"
+                    place: {id: "c4f2d26e-9b1b-4a21-9c8a-1a6d3c251234", name: "Ватра", address: "пл. Ринок, 1", city: "Львів", latitude: 49.8417, longitude: 24.0315}
+                    raters_total: 14
+                    overall_average: 7.4
+                    borsches:
+                      - position: 1
+                        borsch: {id: "b1a2c3d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d", name: "Червоний", type_meat: pork, price_uah: "185.00", weight_grams: 350, price_confirmed_at: "2026-11-21T12:55:00+02:00", weight_confirmed_at: "2026-11-21T12:55:00+02:00", price_needs_confirmation: false, weight_needs_confirmation: false, photo_urls: [], overall_rating: "7.9"}
+                        rater_count: 14
+                        averages: {rating_salt: 6.1, rating_meat: 7.8, rating_beet: 8.2, rating_density: 7.0, rating_aftertaste: 7.5, rating_serving: 8.4, overall_rating: 7.9}
+                        most_divisive: {criterion: rating_salt, stddev: 2.31}
+                    most_divisive: {position: 1, criterion: rating_salt, stddev: 2.31}
+        '403':
+          description: "Стіл ще відкритий (`code: table_open`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /tips/:
+    get:
+      tags:
+        - Tips
+      summary: Підказки «тут є Борщ» для мапи
+      description: |
+        Публічно. Чинні підказки (`open`, `confirmed`) з координатами закладу: сірі миски
+        «Кажуть, тут є Борщ. Будь першим, хто оцінить». `converted` і `gone` тут нема
+        (їх видно за id). Від нових до старих, сторінками (до 100).
+      operationId: listTips
+      parameters:
+        - $ref: '#/components/parameters/pageParam'
+        - $ref: '#/components/parameters/pageSizeParam'
+        - name: city
+          in: query
+          description: Місто закладу, точний збіг без регістру (як у `/places/?city=`)
+          schema:
+            type: string
+          example: "Львів"
+        - name: bbox
+          in: query
+          description: |
+            Видима частина мапи: `південь,захід,північ,схід` (широта, довгота, широта,
+            довгота), тобто рівно `map.getBounds().toUrlValue()` з Google Maps.
+          schema:
+            type: string
+          example: "49.80,23.95,49.90,24.10"
+        - name: mine
+          in: query
+          description: "`true`: лише мої підказки, у будь-якому стані (з акаунтом)"
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Сторінка підказок
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTipList'
+        '400':
+          description: Поганий `bbox`
+    post:
+      tags:
+        - Tips
+      summary: «Тут є Борщ»
+      description: |
+        **Вимагає авторизації.** Ліміт: 20 на добу на акаунт.
+        
+        Заклад: або `place` (id наявного), або `new_place` (поля як у `POST /places/`,
+        з тим самим захистом від дублів: той самий `google_place_id` чи та сама назва
+        ближче ніж 50 м дають наявний заклад, `place_reused: true`).
+        
+        - Якщо в закладі вже є чинна підказка, нова не створюється: відповідь `200` з
+          наявною і `reused: true`, а якщо це каже не автор, це рахується як «так, є»
+          (підказка стає `confirmed`).
+        - Якщо в закладі вже є борщ з публічною оцінкою: `409`, `code: already_rated`,
+          `place`: id закладу (він і так на мапі звичайною міткою).
+        - `note`: до 140 символів, без посилань.
+      operationId: createTip
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TipCreate'
+            examples:
+              existing:
+                summary: Наявний заклад
+                value:
+                  place: "c4f2d26e-9b1b-4a21-9c8a-1a6d3c251234"
+                  note: "Борщ у меню, 150 грн"
+              from-google:
+                summary: Новий заклад з Google Places
+                value:
+                  note: ""
+                  new_place:
+                    name: "Криївка"
+                    address: "пл. Ринок, 14"
+                    city: "Львів"
+                    country: "Україна"
+                    location_lat: 49.8419
+                    location_lng: 24.0322
+                    google_place_id: "ChIJN1t_tDeuEmsRUsoyG83frY4"
+      responses:
+        '201':
+          description: Підказку додано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TipCreated'
+        '200':
+          description: "У закладі вже є чинна підказка (`reused: true`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TipCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: "У закладі вже є оцінений борщ (`code: already_rated`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TipError'
+        '429':
+          description: Забагато підказок за добу
+
+  /tips/{id}/:
+    get:
+      tags:
+        - Tips
+      summary: Одна підказка
+      description: Публічно, у будь-якому стані (наприклад, щоб показати, що її вже оцінили).
+      operationId: retrieveTip
+      parameters:
+        - $ref: '#/components/parameters/idParam'
+      responses:
+        '200':
+          description: Підказка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tip'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+        - Tips
+      summary: Видалити підказку
+      description: "**Лише модератор (staff).** Для спаму; звичайно досить «вже нема»."
+      operationId: deleteTip
+      parameters:
+        - $ref: '#/components/parameters/idParam'
+      responses:
+        '204':
+          description: Видалено
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /tips/{id}/confirm/:
+    post:
+      tags:
+        - Tips
+      summary: «Так, є»
+      description: |
+        **Вимагає авторизації.** Автор свою підказку не підтверджує (`403`, `code: own_tip`).
+        Один голос на людину: повтор нічого не міняє, «вже нема» після «так, є» замінює
+        голос. Одного незалежного «так, є» досить, щоб підказка стала `confirmed`.
+        За `gone` чи `converted` не голосують (`409`, `code: tip_closed`). Ліміт: 120 голосів
+        на годину.
+      operationId: confirmTip
+      parameters:
+        - $ref: '#/components/parameters/idParam'
+      responses:
+        '200':
+          description: Голос записано, підказка з новим станом
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tip'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: "Своя підказка (`code: own_tip`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TipError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: "Підказку вже оцінили чи борщу вже нема (`code: tip_closed`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TipError'
+
+  /tips/{id}/gone/:
+    post:
+      tags:
+        - Tips
+      summary: «Вже нема»
+      description: |
+        **Вимагає авторизації.** Може й автор. Двоє «вже нема», або один staff, і підказка
+        стає `gone` (зникає з мапи; у закладі знову можна додати нову). Один голос на
+        людину, як у `confirm`.
+      operationId: goneTip
+      parameters:
+        - $ref: '#/components/parameters/idParam'
+      responses:
+        '200':
+          description: Голос записано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tip'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: "Підказку вже оцінили чи борщу вже нема (`code: tip_closed`)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TipError'
+
+  /photo-moderation/:
+    get:
+      tags:
+        - Photo moderation
+      summary: Черга фото на перевірці
+      description: |
+        Найстаріші першими, сторінками (як усі списки API). **Лише модератор:** staff або
+        користувач із правом `core.moderate_photos` (сторож фото з `Authorization: Service <ключ>`).
+        Решті `403`, без входу `401`.
+      operationId: listPhotosForModeration
+      security:
+        - bearerAuth: []
+        - serviceKey: []
+      parameters:
+        - name: status
+          in: query
+          description: "`pending` (за замовчуванням), `approved` або `rejected`"
+          schema:
+            type: string
+            enum: [pending, approved, rejected]
+        - $ref: '#/components/parameters/pageParam'
+        - $ref: '#/components/parameters/pageSizeParam'
+      responses:
+        '200':
+          description: Сторінка черги
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedModerationPhotoList'
+        '400':
+          description: Невідомий `status`
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /photo-moderation/{id}/file/:
+    get:
+      tags:
+        - Photo moderation
+      summary: Файл фото (і закритого теж)
+      description: |
+        Байти файла з правильним `Content-Type` (`image/jpeg`, `image/png`, `image/heic`, `image/heif`).
+        Працює для фото на перевірці й відхилених (вони поза MEDIA_ROOT, публічно недоступні) і для схвалених.
+        **Лише модератор.**
+      operationId: getModerationPhotoFile
+      security:
+        - bearerAuth: []
+        - serviceKey: []
+      parameters:
+        - $ref: '#/components/parameters/idParam'
+      responses:
+        '200':
+          description: Файл
+          content:
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/png: {schema: {type: string, format: binary}}
+            image/heic: {schema: {type: string, format: binary}}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /photo-moderation/{id}/decide/:
+    post:
+      tags:
+        - Photo moderation
+      summary: Схвалити чи відхилити фото
+      description: |
+        **Лише модератор.** `approve`: файл переїжджає в `MEDIA_ROOT/borsches/<id>/photos/<uuid>.<ext>`
+        (той самий формат URL, що й раніше), URL дописується в `photo_urls` Борщу. `reject`: файл лишається
+        закритим. `decided_by`: `ai` для сервісного ключа, `staff:<username>` для людини. Фото, що вже не
+        на перевірці (або без файла): `409`, `code: not_pending`.
+      operationId: decideModerationPhoto
+      security:
+        - bearerAuth: []
+        - serviceKey: []
+      parameters:
+        - $ref: '#/components/parameters/idParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PhotoDecision'
+            examples:
+              approve:
+                value:
+                  decision: approve
+                  reason: "На фото миска Борщу"
+                  verdict: {is_borshch: true, confidence: 0.97, flags: []}
+              reject:
+                value:
+                  decision: reject
+                  reason: "На фото не Борщ"
+                  verdict: {is_borshch: false, confidence: 0.99, flags: ["not_food"]}
+      responses:
+        '200':
+          description: Рішення застосовано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoDecisionResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: "Рішення вже є або файла нема (`code: not_pending`)"
+
+  /borsch-checks/:
+    get:
+      tags:
+        - Borsch checks
+      summary: Черга перевірок Борщів
+      description: |
+        Найстаріші першими. Кожен запис несе сам Борщ (`borsch`) і всі інші Борщі закладу (`others`).
+        `ready=1`: лише ті, на які AI вже варто дивитись (`wait` порожнє): новий Борщ «осів»
+        (10 хв), його Стіл закрито, його фото вирішено. **Лише модератор.**
+      operationId: listBorschChecks
+      security:
+        - bearerAuth: []
+        - serviceKey: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, distinct, merged, renamed, rejected, unsure, gone, undone]
+        - name: ready
+          in: query
+          schema: {type: string, enum: ['1']}
+        - $ref: '#/components/parameters/pageParam'
+        - $ref: '#/components/parameters/pageSizeParam'
+      responses:
+        '200':
+          description: Сторінка черги
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: {type: integer}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/BorschCheck'}
+        '400':
+          description: Невідомий `status`
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /borsch-checks/{id}/decide/:
+    post:
+      tags:
+        - Borsch checks
+      summary: Рішення про новий Борщ чи нову назву
+      description: |
+        **Лише модератор.** `kind=new`: `distinct` (окрема страва), `merge` (`into`: id іншого Борщу
+        цього закладу; `keep_name`: `existing` чи `new`), `unsure` (лишити людині). `kind=rename`:
+        `approve`, `reject`, `unsure`. Злиття переносить оцінки, рядки Столів, обране й фото в `into`,
+        свіжіші ціну й грамовку, і видаляє новий Борщ; скасувати: дія в адмінці чи
+        `manage.py undo_borsch_merge <id>`. `409`: рішення вже є (`not_pending`), Борщу нема (`gone`),
+        або злиття зараз неможливе (`table_open`, `photos_pending`, `same_table`), запис лишається в черзі.
+      operationId: decideBorschCheck
+      security:
+        - bearerAuth: []
+        - serviceKey: []
+      parameters:
+        - $ref: '#/components/parameters/idParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: {type: string, enum: [distinct, merge, unsure, approve, reject]}
+                into: {type: [string, 'null'], format: uuid}
+                keep_name: {type: string, enum: [existing, new]}
+                reason: {type: string, maxLength: 2000}
+                verdict: {description: Висновок AI як є (JSON до 20000 символів)}
+            examples:
+              glek:
+                summary: Новий Борщ зі Столу в «Глеку» той самий, у меню нова назва
+                value:
+                  decision: merge
+                  into: 5504ad83-7b34-46c1-b7f3-b2eb9a1ae4d9
+                  keep_name: new
+                  reason: "Той самий Борщ, до назви додали «з грибами»"
+      responses:
+        '200':
+          description: Рішення застосовано
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string, format: uuid}
+                  kind: {type: string, enum: [new, rename]}
+                  status: {type: string}
+                  decided_by: {type: string, example: ai}
+                  decided_at: {type: string, format: date-time}
+                  reason: {type: string}
+                  merged_into: {type: [string, 'null'], format: uuid}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: "`not_pending`, `gone`, `table_open`, `photos_pending` або `same_table`"
 
   /memory/start/:
     get:
@@ -1290,6 +2406,20 @@ paths:
         '202': { description: Не вдалося відрізнити людину або пін не видно; не враховано }
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "`Authorization: Bearer <access>` з `POST /auth/google/`"
+    serviceKey:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: |
+        `Authorization: Service <ключ>`: сервісний ключ (модель ServiceToken) для служб без людини. Діє лише на
+        `/photo-moderation/`, з правами свого (не staff) користувача. Ключ видає
+        `manage.py create_photo_guard_user` (друкує лише його в stdout).
   parameters:
     pageParam:
       name: page
@@ -1321,6 +2451,23 @@ components:
         type: string
         format: uuid
       example: "c4f2d26e-9b1b-4a21-9c8a-1a6d3c251234"
+
+    tableCodeParam:
+      name: code
+      in: path
+      description: Код столу з QR чи посилання (6-8 символів без 0, O, 1, I, L; регістр не важливий)
+      required: true
+      schema:
+        type: string
+      example: "K7M2QX"
+
+    tableGuestTokenHeader:
+      name: X-Table-Guest-Token
+      in: header
+      description: Токен гостя без акаунта, отриманий у відповіді на першу оцінку
+      required: false
+      schema:
+        type: string
 
   schemas:
     MemoryPin:
@@ -1483,6 +2630,10 @@ components:
           format: date-time
           description: Дата оновлення
           example: "2025-03-12T10:15:00Z"
+        google_place_id:
+          type: [string, 'null']
+          description: Google Place ID (з Google Places), унікальний; змінює лише staff
+          example: "ChIJN1t_tDeuEmsRUsoyG83frY4"
       required:
         - id
         - name
@@ -1521,6 +2672,10 @@ components:
           type: string
           description: Місто
           example: "Київ"
+        google_place_id:
+          type: [string, 'null']
+          description: Google Place ID (з Google Places), унікальний; необов'язково
+          example: "ChIJN1t_tDeuEmsRUsoyG83frY4"
         type:
           type: string
           description: Код типу закладу
@@ -1560,6 +2715,10 @@ components:
           type: string
           description: Місто
           example: "Київ"
+        google_place_id:
+          type: [string, 'null']
+          description: Google Place ID (з Google Places), унікальний; необов'язково
+          example: "ChIJN1t_tDeuEmsRUsoyG83frY4"
         type:
           type: string
           description: Код типу закладу
@@ -1613,7 +2772,7 @@ components:
           example: "Борщ з пампушками"
         type_meat:
           type: string
-          description: Тип м'яса
+          description: "Тип м'яса: з 14.11.2026 лише один із п'яти кодів (обмеження в базі)"
           enum: [no_meat, chicken, pork, beef, other]
           example: "pork"
         price_uah:
@@ -1624,6 +2783,48 @@ components:
           type: integer
           description: Вага у грамах
           example: 600
+        price_confirmed_at:
+          type: [string, 'null']
+          format: date-time
+          description: |
+            Коли ціну востаннє вписала чи підтвердила людина. `null`: невідомо
+            (усі записи до 14.11.2026) або ціни нема (`price_uah` = 0).
+          example: "2026-11-14T13:20:00Z"
+        weight_confirmed_at:
+          type: [string, 'null']
+          format: date-time
+          description: Те саме для грамовки (`weight_grams` = 0 означає «невідомо»).
+          example: null
+        price_needs_confirmation:
+          type: boolean
+          description: |
+            `true`, якщо ціни нема, дата невідома або старша за пів року (183 дні).
+            Лише тоді застосунок питає «Ціна досі 185 грн?»
+            (відповідь іде в `POST /borsches/{id}/confirm_facts/`).
+          example: false
+        weight_needs_confirmation:
+          type: boolean
+          description: Те саме для грамовки.
+          example: true
+        dish_features:
+          type: string
+          description: |
+            Особливості страви вільним текстом (з 14.11.2026 у моделі; міграція перенесла
+            сюди описи, що лежали в `type_meat`, наприклад «свиняче ребро»). Порожній
+            рядок, якщо нема. Через API лише читається.
+          example: "свиняче ребро"
+        created_by_me:
+          type: boolean
+          description: "`true`, якщо борщ додав той, хто дивиться (для анонімного запиту `false`)."
+          example: true
+        meat_editable:
+          type: boolean
+          description: |
+            `true`, якщо той, хто дивиться, може зараз змінити `type_meat` через PATCH:
+            він автор і тип ще `other`, або він staff. Тоді застосунок питає «Яке м'ясо?».
+          example: true
+        profile:
+          $ref: '#/components/schemas/BorschProfile'
         photo_urls:
           type: array
           items:
@@ -1697,26 +2898,25 @@ components:
           example: "pork"
         price_uah:
           type: number
-          description: Ціна у гривнях
-          minimum: 0.01
+          description: Ціна у гривнях; відсутня чи 0 означає «невідомо»
+          minimum: 0
+          default: 0
           example: 350.00
         weight_grams:
           type: integer
-          description: Вага у грамах
-          minimum: 1
+          description: Вага у грамах; відсутня чи 0 означає «невідомо»
+          minimum: 0
+          default: 0
           example: 600
         photo_urls:
           type: array
           items:
             type: string
-          description: Список URL фотографій
+          description: Список URL фотографій (непорожній лише від staff)
           example: []
       required:
         - place
         - name
-        - type_meat
-        - price_uah
-        - weight_grams
     
     BorschUpdate:
       type: object
@@ -1744,6 +2944,93 @@ components:
           items:
             type: string
           description: Список URL фотографій
+    
+    BorschProfile:
+      type: object
+      description: |
+        «Який він» (Оцінювання 3.0): з оцінок схеми 3, що рахуються публічно (та сама видимість,
+        що для `overall_rating`), плюс густина й солоність каталогу засновників (`legacy_n`).
+        Денормалізовано на Борщі, рахується разом із середніми. `mean` = null, коли `n` + `legacy_n` = 0.
+      properties:
+        reviews: {type: integer, description: Оцінок схеми 3}
+        meat_amount:
+          type: object
+          properties:
+            counts: {type: array, items: {type: integer}, minItems: 4, maxItems: 4, description: "[нема, пару волокон, кілька шматків, у кожній ложці]"}
+            n: {type: integer}
+        beet_amount:
+          type: object
+          properties:
+            counts: {type: array, items: {type: integer}, minItems: 3, maxItems: 3, description: "[ледь є, помірно, багато]"}
+            n: {type: integer}
+        beet_flavor:
+          type: object
+          properties:
+            counts: {type: array, items: {type: integer}, minItems: 5, maxItems: 5, description: "відповіді 1..5"}
+            n: {type: integer}
+        density:
+          type: object
+          properties:
+            mean: {type: [number, 'null'], description: "1–10, схема 3 і каталог разом"}
+            n: {type: integer}
+            legacy_n: {type: integer, description: Скільки значень з каталогу засновників}
+        salt:
+          type: object
+          properties:
+            mean: {type: [number, 'null'], description: "шкала 1–9; каталог 1–8 як є, 9 і 10 → 9"}
+            n: {type: integer}
+            legacy_n: {type: integer}
+            low: {type: integer, description: "Скільки ≤ 3 (недосолено)"}
+            high: {type: integer, description: "Скільки ≥ 7 (пересолено)"}
+        sides:
+          type: object
+          properties:
+            counts:
+              type: object
+              properties:
+                sour_cream: {type: integer}
+                pampushky: {type: integer}
+                garlic: {type: integer}
+                salo: {type: integer}
+                bread: {type: integer}
+                croutons: {type: integer}
+                greens: {type: integer}
+                onion: {type: integer}
+                horseradish: {type: integer}
+                chili: {type: integer}
+            n: {type: integer, description: Скільки людей відповіли (і «Нічого» теж)}
+            none: {type: integer, description: Скільки сказали «Нічого»}
+        meat_taste: {$ref: '#/components/schemas/ProfileTaste'}
+        aftertaste: {$ref: '#/components/schemas/ProfileTaste'}
+        serving_taste: {$ref: '#/components/schemas/ProfileTaste'}
+
+    ProfileTaste:
+      type: object
+      properties:
+        mean: {type: [number, 'null'], description: "1–5"}
+        n: {type: integer}
+
+    BorschConfirmFacts:
+      type: object
+      properties:
+        price_uah:
+          type: number
+          minimum: 0.01
+          maximum: 100000
+          description: Нова ціна, грн
+        weight_grams:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          description: Нова грамовка, г
+        confirm:
+          oneOf:
+            - type: boolean
+            - type: array
+              items:
+                type: string
+                enum: [price, weight]
+          description: "`true` або список фактів, які людина підтвердила без зміни"
     
     PaginatedBorschList:
       type: object
@@ -1799,38 +3086,96 @@ components:
           type: string
           description: Тимчасовий ID для анонімних користувачів
           example: ""
+        guest_name:
+          type: [string, 'null']
+          description: |
+            Ім'я гостя без акаунта, що оцінив за «Столом» (`null` для решти). Такі оцінки
+            з'являються в списку лише після закриття столу.
+          example: null
         message:
           type: string
           description: Текст відгуку
           example: "Дуже смачний борщ! Рекомендую."
         rating_salt:
-          type: number
+          type: [number, 'null']
           description: Оцінка солоності (0-10)
           example: 9.0
         rating_meat:
-          type: number
+          type: [number, 'null']
           description: Оцінка м'яса (0-10)
           example: 8.0
         rating_beet:
-          type: number
+          type: [number, 'null']
           description: Оцінка буряка (0-10)
           example: 9.0
         rating_density:
-          type: number
+          type: [number, 'null']
           description: Оцінка густоти (0-10)
           example: 10.0
         rating_aftertaste:
-          type: number
+          type: [number, 'null']
           description: Оцінка післясмаку (0-10)
           example: 8.0
         rating_serving:
-          type: number
+          type: [number, 'null']
           description: Оцінка подачі (0-10)
           example: 10.0
         overall_rating:
           type: number
           description: Загальна оцінка (0-10)
           example: 9.0
+        scheme:
+          type: [integer, 'null']
+          enum: [2, 3, null]
+          description: |
+            «Оцінювання 3.0». `3`: нова схема (поля нижче), `rating_*` сервер рахує сам, клієнтські
+            ігноруються. Без `scheme` або `2`: стара поведінка (сім `rating_*` від клієнта).
+        meat_amount:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 3
+          description: "М'ясо, скільки: 0 нема, 1 пару волокон, 2 кілька шматків, 3 у кожній ложці"
+        meat_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "М'ясо на смак 1–5; при meat_amount = 0 має бути null"
+        beet_amount:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 3
+          description: "Буряк, скільки: 1 ледь є, 2 помірно, 3 багато"
+        beet_flavor:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Наскільки буряк відчувається на смак: 1 не відчувається … 5 насичено, аж на губах"
+        density:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 10
+          description: "Густина: 1 рідка водичка … 10 ложка стоїть"
+        salt:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 9
+          description: "Сіль 1–9, 5 = саме те (рівно посередині)"
+        sides:
+          type: [array, 'null']
+          items:
+            type: string
+            enum: [sour_cream, pampushky, garlic, salo, bread, croutons, greens, onion, horseradish, chili]
+          description: "Що принесли до Борщу: null пропуск, [] «Нічого», або кілька кодів"
+        serving_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Як подали: 1 абияк … 5 як у ресторані"
+        aftertaste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Післясмак: 1 хочеться чимось заїсти … 5 хочу ще, зараз!"
         created_at:
           type: string
           format: date-time
@@ -1908,17 +3253,79 @@ components:
           minimum: 0
           maximum: 10
           example: 9
+        scheme:
+          type: [integer, 'null']
+          enum: [2, 3, null]
+          description: |
+            «Оцінювання 3.0». `3`: нова схема (поля нижче), `rating_*` сервер рахує сам, клієнтські
+            ігноруються. Без `scheme` або `2`: стара поведінка (сім `rating_*` від клієнта).
+        meat_amount:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 3
+          description: "М'ясо, скільки: 0 нема, 1 пару волокон, 2 кілька шматків, 3 у кожній ложці"
+        meat_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "М'ясо на смак 1–5; при meat_amount = 0 має бути null"
+        beet_amount:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 3
+          description: "Буряк, скільки: 1 ледь є, 2 помірно, 3 багато"
+        beet_flavor:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Наскільки буряк відчувається на смак: 1 не відчувається … 5 насичено, аж на губах"
+        density:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 10
+          description: "Густина: 1 рідка водичка … 10 ложка стоїть"
+        salt:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 9
+          description: "Сіль 1–9, 5 = саме те (рівно посередині)"
+        sides:
+          type: [array, 'null']
+          items:
+            type: string
+            enum: [sour_cream, pampushky, garlic, salo, bread, croutons, greens, onion, horseradish, chili]
+          description: "Що принесли до Борщу: null пропуск, [] «Нічого», або кілька кодів"
+        serving_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Як подали: 1 абияк … 5 як у ресторані"
+        aftertaste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Післясмак: 1 хочеться чимось заїсти … 5 хочу ще, зараз!"
       required:
         - borsch
-        - message
-        - rating_salt
-        - rating_meat
-        - rating_beet
-        - rating_density
-        - rating_aftertaste
-        - rating_serving
         - overall_rating
     
+    ReviewsToday:
+      type: object
+      properties:
+        count: {type: integer, description: Нових оцінок поза Столом сьогодні}
+        limit: {type: [integer, 'null'], example: 2}
+        remaining: {type: [integer, 'null'], example: 1}
+        resets_at: {type: string, format: date-time, description: Наступна північ за Києвом}
+        already_rated: {type: boolean}
+
+    DailyLimitError:
+      type: object
+      properties:
+        code: {type: string, enum: [daily_limit]}
+        detail: {type: string, example: "Сьогодні вже є дві твої оцінки. Наступний Борщ оціниш завтра."}
+        limit: {type: integer, example: 2}
+        resets_at: {type: string, format: date-time, example: "2026-11-17T00:00:00+02:00"}
+
     ReviewUpdate:
       type: object
       properties:
@@ -1962,6 +3369,58 @@ components:
           minimum: 0
           maximum: 10
     
+        scheme:
+          type: [integer, 'null']
+          enum: [2, 3, null]
+          description: |
+            «Оцінювання 3.0». `3`: нова схема (поля нижче), `rating_*` сервер рахує сам, клієнтські
+            ігноруються. Без `scheme` або `2`: стара поведінка (сім `rating_*` від клієнта).
+        meat_amount:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 3
+          description: "М'ясо, скільки: 0 нема, 1 пару волокон, 2 кілька шматків, 3 у кожній ложці"
+        meat_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "М'ясо на смак 1–5; при meat_amount = 0 має бути null"
+        beet_amount:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 3
+          description: "Буряк, скільки: 1 ледь є, 2 помірно, 3 багато"
+        beet_flavor:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Наскільки буряк відчувається на смак: 1 не відчувається … 5 насичено, аж на губах"
+        density:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 10
+          description: "Густина: 1 рідка водичка … 10 ложка стоїть"
+        salt:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 9
+          description: "Сіль 1–9, 5 = саме те (рівно посередині)"
+        sides:
+          type: [array, 'null']
+          items:
+            type: string
+            enum: [sour_cream, pampushky, garlic, salo, bread, croutons, greens, onion, horseradish, chili]
+          description: "Що принесли до Борщу: null пропуск, [] «Нічого», або кілька кодів"
+        serving_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Як подали: 1 абияк … 5 як у ресторані"
+        aftertaste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Післясмак: 1 хочеться чимось заїсти … 5 хочу ще, зараз!"
     PaginatedReviewList:
       type: object
       properties:
@@ -2056,8 +3515,9 @@ components:
         email:
           type: string
           format: email
-          description: Email
-          example: "newemail@gmail.com"
+          readOnly: true
+          description: Email (лише для читання, оновлює вхід через Google)
+          example: "marta@gmail.com"
         country:
           type: string
           description: Країна
@@ -2197,6 +3657,596 @@ components:
       required:
         - error
 
+    # ==========================================================================
+    # «Стіл» (Tables)
+    # ==========================================================================
+    TableError:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Повідомлення для людини
+        code:
+          type: string
+          enum: [table_closed, unknown_position, guest_name, bad_guest_token, guest_limit, not_host, table_open, guest_not_found]
+
+    TableBorschItem:
+      type: object
+      description: Або `id` наявного борщу цього закладу, або `name` нового.
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 255
+        type_meat:
+          type: string
+          enum: [no_meat, chicken, pork, beef, other]
+          description: Лише для нового борщу, за замовчуванням `other`
+        price_uah:
+          type: number
+          minimum: 0.01
+          maximum: 100000
+        weight_grams:
+          type: integer
+          minimum: 1
+          maximum: 10000
+
+    TableCreate:
+      type: object
+      required: [place, borsches]
+      properties:
+        place:
+          type: string
+          format: uuid
+        borsches:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/TableBorschItem'
+        blind:
+          type: boolean
+          default: false
+          description: Дегустація наосліп
+        title:
+          type: string
+          maxLength: 120
+
+    TablePlace:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        address: {type: string}
+        city: {type: string}
+        latitude: {type: number}
+        longitude: {type: number}
+
+    TableBorschCard:
+      type: object
+      description: Борщ на столі; формати як у `/borsches/`.
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        type_meat: {type: string}
+        price_uah: {type: string, example: "185.00"}
+        weight_grams: {type: integer}
+        price_confirmed_at: {type: [string, 'null'], format: date-time}
+        weight_confirmed_at: {type: [string, 'null'], format: date-time}
+        price_needs_confirmation: {type: boolean}
+        weight_needs_confirmation: {type: boolean}
+        photo_urls: {type: array, items: {type: string}}
+        overall_rating: {type: string, example: "7.9"}
+
+    TableBorschEntry:
+      type: object
+      properties:
+        position:
+          type: integer
+          description: Номер борщу на столі, з 1
+        borsch:
+          oneOf:
+            - $ref: '#/components/schemas/TableBorschCard'
+            - type: 'null'
+          description: "`null`, поки стіл наосліп відкритий (крім ведучого і staff)"
+        rated_count:
+          type: integer
+          description: Скільки людей уже оцінили цей борщ
+        raters:
+          type: array
+          description: Лише у відповіді ведучому (і staff)
+          items:
+            type: object
+            properties:
+              name: {type: string}
+              guest: {type: boolean}
+
+    TableReview:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        position: {type: integer}
+        rating_salt: {type: string, example: "7.0"}
+        rating_meat: {type: string}
+        rating_beet: {type: string}
+        rating_density: {type: string}
+        rating_aftertaste: {type: string}
+        rating_serving: {type: string}
+        overall_rating: {type: string}
+        scheme:
+          type: [integer, 'null']
+          enum: [2, 3, null]
+          description: |
+            «Оцінювання 3.0». `3`: нова схема (поля нижче), `rating_*` сервер рахує сам, клієнтські
+            ігноруються. Без `scheme` або `2`: стара поведінка (сім `rating_*` від клієнта).
+        meat_amount:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 3
+          description: "М'ясо, скільки: 0 нема, 1 пару волокон, 2 кілька шматків, 3 у кожній ложці"
+        meat_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "М'ясо на смак 1–5; при meat_amount = 0 має бути null"
+        beet_amount:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 3
+          description: "Буряк, скільки: 1 ледь є, 2 помірно, 3 багато"
+        beet_flavor:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Наскільки буряк відчувається на смак: 1 не відчувається … 5 насичено, аж на губах"
+        density:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 10
+          description: "Густина: 1 рідка водичка … 10 ложка стоїть"
+        salt:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 9
+          description: "Сіль 1–9, 5 = саме те (рівно посередині)"
+        sides:
+          type: [array, 'null']
+          items:
+            type: string
+            enum: [sour_cream, pampushky, garlic, salo, bread, croutons, greens, onion, horseradish, chili]
+          description: "Що принесли до Борщу: null пропуск, [] «Нічого», або кілька кодів"
+        serving_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Як подали: 1 абияк … 5 як у ресторані"
+        aftertaste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Післясмак: 1 хочеться чимось заїсти … 5 хочу ще, зараз!"
+        message: {type: string}
+        guest_name: {type: [string, 'null']}
+        counts_publicly:
+          type: boolean
+          description: Чи входить оцінка в публічний рейтинг борщу вже зараз
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    TableDetail:
+      type: object
+      properties:
+        code: {type: string, example: "K7M2QX"}
+        share_url: {type: string, example: "https://map.navernyborshchu.com/t/K7M2QX"}
+        title: {type: string}
+        status: {type: string, enum: [open, closed]}
+        blind: {type: boolean}
+        names_hidden:
+          type: boolean
+          description: "`true`, коли борщі приховані від того, хто дивиться"
+        is_host: {type: boolean}
+        host_name: {type: [string, 'null']}
+        created_at: {type: string, format: date-time}
+        closed_at: {type: [string, 'null'], format: date-time}
+        place:
+          $ref: '#/components/schemas/TablePlace'
+        borsches:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableBorschEntry'
+        progress:
+          type: object
+          properties:
+            raters_total:
+              type: integer
+              description: Людей, що оцінили хоча б один борщ (акаунти й гості)
+            raters_complete:
+              type: integer
+              description: Людей, що оцінили всі борщі столу («Оцінили 11 з 14»)
+            guests_total: {type: integer}
+            guest_limit: {type: integer, example: 40}
+        me:
+          type: [object, 'null']
+          description: Власні оцінки (акаунт, або гість із заголовком X-Table-Guest-Token)
+          properties:
+            kind: {type: string, enum: [user, guest]}
+            name: {type: [string, 'null']}
+            rated_positions: {type: array, items: {type: integer}}
+            reviews:
+              type: array
+              items:
+                $ref: '#/components/schemas/TableReview'
+
+    TableReviewInput:
+      type: object
+      required: [position, overall_rating]
+      description: |
+        Ті самі дві схеми, що й у `POST /reviews/`: без `scheme` сім `rating_*` обов'язкові, як і
+        раніше; зі `scheme: 3` поля нової схеми (усі необов'язкові), а `rating_*` рахує сервер.
+      properties:
+        position: {type: integer, minimum: 1}
+        rating_salt: {type: number, minimum: 0, maximum: 10}
+        rating_meat: {type: number, minimum: 0, maximum: 10}
+        rating_beet: {type: number, minimum: 0, maximum: 10}
+        rating_density: {type: number, minimum: 0, maximum: 10}
+        rating_aftertaste: {type: number, minimum: 0, maximum: 10}
+        rating_serving: {type: number, minimum: 0, maximum: 10}
+        overall_rating: {type: number, minimum: 0, maximum: 10}
+        scheme:
+          type: [integer, 'null']
+          enum: [2, 3, null]
+          description: |
+            «Оцінювання 3.0». `3`: нова схема (поля нижче), `rating_*` сервер рахує сам, клієнтські
+            ігноруються. Без `scheme` або `2`: стара поведінка (сім `rating_*` від клієнта).
+        meat_amount:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 3
+          description: "М'ясо, скільки: 0 нема, 1 пару волокон, 2 кілька шматків, 3 у кожній ложці"
+        meat_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "М'ясо на смак 1–5; при meat_amount = 0 має бути null"
+        beet_amount:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 3
+          description: "Буряк, скільки: 1 ледь є, 2 помірно, 3 багато"
+        beet_flavor:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Наскільки буряк відчувається на смак: 1 не відчувається … 5 насичено, аж на губах"
+        density:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 10
+          description: "Густина: 1 рідка водичка … 10 ложка стоїть"
+        salt:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 9
+          description: "Сіль 1–9, 5 = саме те (рівно посередині)"
+        sides:
+          type: [array, 'null']
+          items:
+            type: string
+            enum: [sour_cream, pampushky, garlic, salo, bread, croutons, greens, onion, horseradish, chili]
+          description: "Що принесли до Борщу: null пропуск, [] «Нічого», або кілька кодів"
+        serving_taste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Як подали: 1 абияк … 5 як у ресторані"
+        aftertaste:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+          description: "Післясмак: 1 хочеться чимось заїсти … 5 хочу ще, зараз!"
+        message: {type: string, maxLength: 2000}
+        guest_name:
+          type: string
+          description: Гість без акаунта, перша оцінка (до 40 символів після чистки)
+        guest_token:
+          type: string
+          description: Альтернатива заголовку X-Table-Guest-Token
+
+    TableClaimResult:
+      type: object
+      properties:
+        moved:
+          type: integer
+          description: Скільки гостьових оцінок стали оцінками акаунта
+        dropped:
+          type: integer
+          description: Скільки гостьових видалено, бо акаунт уже оцінив той самий борщ за цим столом
+        table:
+          type: string
+          description: Код столу
+
+    TableReviewResult:
+      type: object
+      properties:
+        created: {type: boolean}
+        review:
+          $ref: '#/components/schemas/TableReview'
+        rated_positions:
+          type: array
+          items: {type: integer}
+          description: Які номери ця людина вже оцінила
+        guest_token:
+          type: [string, 'null']
+          description: Для гостя; `null` для акаунта
+
+    TableDivisive:
+      type: [object, 'null']
+      properties:
+        position:
+          type: integer
+          description: Лише в `most_divisive` усього столу
+        criterion:
+          type: string
+          enum: [rating_salt, rating_meat, rating_beet, rating_density, rating_aftertaste, rating_serving]
+        stddev: {type: number}
+
+    TableResults:
+      type: object
+      properties:
+        code: {type: string}
+        title: {type: string}
+        status: {type: string, enum: [open, closed]}
+        blind: {type: boolean}
+        names_hidden: {type: boolean}
+        closed_at: {type: [string, 'null'], format: date-time}
+        place:
+          $ref: '#/components/schemas/TablePlace'
+        raters_total: {type: integer}
+        overall_average:
+          type: [number, 'null']
+          description: Середня загальна оцінка всіх оцінок столу
+        borsches:
+          type: array
+          items:
+            type: object
+            properties:
+              position: {type: integer}
+              borsch:
+                oneOf:
+                  - $ref: '#/components/schemas/TableBorschCard'
+                  - type: 'null'
+              rater_count: {type: integer}
+              averages:
+                type: object
+                description: Середні (числа, 0,1), `null` якщо оцінок нема
+                additionalProperties: {type: [number, 'null']}
+              most_divisive:
+                $ref: '#/components/schemas/TableDivisive'
+        most_divisive:
+          $ref: '#/components/schemas/TableDivisive'
+
+    TableSummary:
+      type: object
+      properties:
+        code: {type: string}
+        share_url: {type: string}
+        title: {type: string}
+        status: {type: string, enum: [open, closed]}
+        blind: {type: boolean}
+        created_at: {type: string, format: date-time}
+        closed_at: {type: [string, 'null'], format: date-time}
+        place:
+          $ref: '#/components/schemas/TablePlace'
+        borsch_count: {type: integer}
+        review_count: {type: integer}
+
+    PaginatedTableList:
+      type: object
+      properties:
+        count: {type: integer}
+        next: {type: [string, 'null']}
+        previous: {type: [string, 'null']}
+        page: {type: integer}
+        page_size: {type: integer}
+        total_pages: {type: integer}
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableSummary'
+
+    # ==========================================================================
+    # «Тут є Борщ» (Tips)
+    # ==========================================================================
+    TipError:
+      type: object
+      properties:
+        error: {type: string}
+        code:
+          type: string
+          enum: [already_rated, own_tip, tip_closed]
+        place:
+          type: string
+          format: uuid
+          description: Лише для `already_rated`
+
+    TipCreate:
+      type: object
+      properties:
+        place:
+          type: string
+          format: uuid
+          description: Наявний заклад (або `new_place`)
+        new_place:
+          $ref: '#/components/schemas/PlaceCreate'
+        note:
+          type: string
+          maxLength: 140
+          description: Необов'язково, без посилань
+
+    Tip:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        status:
+          type: string
+          enum: [open, confirmed, gone, converted]
+          description: |
+            `open` нова; `confirmed` хтось, крім автора, підтвердив; `gone` двоє «вже нема»
+            або staff; `converted` борщ у закладі отримав першу публічну оцінку (ставиться сам).
+        note: {type: string}
+        author_name: {type: [string, 'null'], description: "Ім'я з профілю чи нік, ніколи не пошта"}
+        is_author: {type: boolean}
+        confirmations: {type: integer, description: Скільки людей сказали «так, є»}
+        gone_votes: {type: integer, description: Скільки людей сказали «вже нема»}
+        my_vote:
+          type: [string, 'null']
+          enum: [confirm, gone, null]
+          description: Мій голос (з акаунтом)
+        created_at: {type: string, format: date-time}
+        status_changed_at: {type: [string, 'null'], format: date-time}
+        place:
+          type: object
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+            address: {type: string}
+            city: {type: string}
+            latitude: {type: number}
+            longitude: {type: number}
+            google_place_id: {type: [string, 'null']}
+
+    TipCreated:
+      allOf:
+        - $ref: '#/components/schemas/Tip'
+        - type: object
+          properties:
+            reused:
+              type: boolean
+              description: "`true`: у закладі вже була чинна підказка, повернули її"
+            place_reused:
+              type: boolean
+              description: Лише з `new_place`; `true`, якщо такий заклад уже був
+
+    PaginatedTipList:
+      type: object
+      properties:
+        count: {type: integer}
+        next: {type: [string, 'null']}
+        previous: {type: [string, 'null']}
+        page: {type: integer}
+        page_size: {type: integer}
+        total_pages: {type: integer}
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tip'
+
+    # ==========================================================================
+    # Перевірка нових фото (Photo moderation)
+    # ==========================================================================
+    PhotoPending:
+      type: object
+      properties:
+        photo_id: {type: string, format: uuid}
+        status: {type: string, enum: [pending]}
+        message:
+          type: string
+          example: "Фото на перевірці: зʼявиться, щойно переконаємось, що на ньому Борщ."
+
+    ModerationPhoto:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        kind: {type: string, enum: [jpeg, png, heic, heif]}
+        status: {type: string, enum: [pending, approved, rejected]}
+        borsch:
+          type: object
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+            place_name: {type: string}
+            place_city: {type: string}
+
+    PaginatedModerationPhotoList:
+      type: object
+      properties:
+        count: {type: integer}
+        next: {type: [string, 'null']}
+        previous: {type: [string, 'null']}
+        page: {type: integer}
+        page_size: {type: integer}
+        total_pages: {type: integer}
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModerationPhoto'
+
+    PhotoDecision:
+      type: object
+      required: [decision]
+      properties:
+        decision: {type: string, enum: [approve, reject]}
+        reason: {type: string, maxLength: 2000, description: Причина українською}
+        verdict:
+          description: Висновок AI як є (JSON до 20000 символів)
+
+    PhotoDecisionResult:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [approved, rejected]}
+        photo_url: {type: [string, 'null'], example: "/media/borsches/b1a2c3d4-.../photos/0f3c9a5e2b7d4e1f8a6b9c0d1e2f3a4b.jpg"}
+        decided_by: {type: string, example: ai}
+        decided_at: {type: string, format: date-time}
+        reason: {type: string}
+
+    BorschCheckCard:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        type_meat: {type: string}
+        price_uah: {type: string, example: "390.00"}
+        weight_grams: {type: integer}
+        price_confirmed_at: {type: [string, 'null'], format: date-time}
+        weight_confirmed_at: {type: [string, 'null'], format: date-time}
+        dish_features: {type: string}
+        photo_count: {type: integer}
+        created_at: {type: string, format: date-time}
+        rating_count: {type: integer}
+        overall_rating: {type: string}
+        last_rated_at: {type: [string, 'null'], format: date-time}
+        tables: {type: integer}
+
+    BorschCheck:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [new, rename]}
+        status: {type: string}
+        created_at: {type: string, format: date-time}
+        subject_id: {type: string, format: uuid}
+        subject_name: {type: string}
+        proposed_name: {type: string}
+        place:
+          type: object
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+            address: {type: string}
+            city: {type: string}
+            country: {type: string}
+        borsch: {oneOf: [{$ref: '#/components/schemas/BorschCheckCard'}, {type: 'null'}]}
+        others:
+          type: array
+          items: {$ref: '#/components/schemas/BorschCheckCard'}
+        wait:
+          type: [string, 'null']
+          enum: [settling, table_open, photos_pending, null]
+
   responses:
     BadRequest:
       description: Помилка валідації даних
@@ -2220,6 +4270,20 @@ components:
             example-1:
               value:
                 error: "Потрібна авторизація"
+    
+    Forbidden:
+      description: Недостатньо прав (наприклад, видалення без прав модератора)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              detail:
+                type: string
+          examples:
+            example-1:
+              value:
+                detail: "Видалити заклад чи борщ може лише модератор."
     
     NotFound:
       description: Ресурс не знайдено

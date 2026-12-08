@@ -59,7 +59,7 @@ The map distinguishes three states, each worth a different amount of XP:
 ```
 map/
 ├── frontend/        React 19 (CRA) + SCSS modules + Google Maps JS API
-├── backend/         Django 4.2 + DRF + SimpleJWT + PostgreSQL
+├── backend/         Django 5.2 LTS + DRF + SimpleJWT + PostgreSQL
 ├── deploy/          reference configuration of the production host
 ├── docs/            architecture, local development, deploy, API
 └── .github/         CI/CD, issue and PR templates
@@ -67,7 +67,7 @@ map/
 
 | | Frontend | Backend |
 |---|---|---|
-| Stack | React 19, react-router 7, `@react-google-maps/api`, SCSS modules | Django 4.2, DRF, SimpleJWT, PostgreSQL, WhiteNoise |
+| Stack | React 19, react-router 7, `@react-google-maps/api`, SCSS modules | Django 5.2 LTS, DRF, SimpleJWT, PostgreSQL, WhiteNoise |
 | Auth | Google Sign-In (`@react-oauth/google`) | Google ID token verification → own JWTs |
 | Tests | `react-scripts test` (Jest + Testing Library), 119 tests | `pytest` on SQLite, 55 tests |
 | Production | [map.navernyborshchu.com](https://map.navernyborshchu.com) | [api.navernyborshchu.com](https://api.navernyborshchu.com) |

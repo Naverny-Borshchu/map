@@ -24,7 +24,7 @@ from rest_framework.test import APITestCase
 from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 
-from core.models import PlaceType, Place, Borsch, Review, FavoriteBorsch
+from core.models import PlaceType, Place, Borsch, Review, FavoriteBorsch, UserProfile
 
 
 class TestCoreAPI(APITestCase):
@@ -187,7 +187,13 @@ class TestCoreAPI(APITestCase):
         self.assertEqual(response.data["name"], self.place.name)
 
     def test_update_place_with_patch(self):
-        """PATCH /api/places/{id}/ - часткове оновлення."""
+        """
+        PATCH /api/places/{id}/ - часткове оновлення, лише модератор.
+
+        Звичайний акаунт отримує 403 (див. test_patch_identity.py).
+        """
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self._auth()
         url = reverse("place-detail", kwargs={"pk": self.place.id})
         payload = {"city": "Одеса", "name": "Оновлена назва"}
@@ -200,7 +206,14 @@ class TestCoreAPI(APITestCase):
         self.assertEqual(self.place.name, "Оновлена назва")
 
     def test_update_place_with_put(self):
-        """PUT /api/places/{id}/ - повне оновлення."""
+        """
+        PUT /api/places/{id}/ - повне оновлення, лише модератор.
+
+        Звичайному користувачу PUT закрито (див. test_write_permissions.py),
+        тому тут працює staff.
+        """
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self._auth()
         url = reverse("place-detail", kwargs={"pk": self.place.id})
         payload = self._place_payload(
@@ -218,7 +231,13 @@ class TestCoreAPI(APITestCase):
         self.assertEqual(self.place.city, "Дніпро")
 
     def test_delete_place(self):
-        """DELETE /api/places/{id}/ - видалення об'єкта."""
+        """
+        DELETE /api/places/{id}/ - видалення об'єкта, лише модератор.
+
+        Звичайний користувач отримує 403 (див. test_write_permissions.py).
+        """
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
         self._auth()
         place_to_delete = Place.objects.create(
             name="На видалення",
@@ -249,7 +268,10 @@ class TestCoreAPI(APITestCase):
             content_type="image/jpeg",
         )
 
-        response = self.client.post(url, {"photo": photo}, format="multipart")
+        # Стара поведінка (одразу публічно, 201) лишилась для вимкненої
+        # перевірки фото; з увімкненою див. core/tests/test_photo_guard.py.
+        with override_settings(PHOTO_MODERATION=False):
+            response = self.client.post(url, {"photo": photo}, format="multipart")
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertIn("photo_url", response.data)
@@ -412,9 +434,12 @@ class TestAuthenticatedReviews(APITestCase):
         self.assertEqual(review.temp_user_id, "")
 
     def test_create_recalculates_public_borsch_aggregate(self):
+        # Перша оцінка від іншої людини: та сама людина вдруге лише оновила б
+        # свою (одна оцінка на людину на Борщ, див. test_one_review_per_borsch.py).
+        someone_else = User.objects.create_user(username="first-rater", password="x")
         Review.objects.create(
             borsch=self.borsch,
-            user=self.user,
+            user=someone_else,
             message="Перша оцінка",
             rating_salt=Decimal("4"),
             rating_meat=Decimal("4"),
@@ -504,14 +529,15 @@ class TestAuthenticatedEngagement(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["count"], 1)
-        self.assertEqual(response.data["results"][0]["author_username"], "account-a")
+        self.assertEqual(response.data["results"][0]["user"], self.user.id)
 
     def test_review_author_never_exposes_email(self):
         """
-        Публічний список відгуків не має віддавати пошту автора.
+        Публічний список відгуків не віддає ні пошту, ні нік автора.
 
-        У частини користувачів `username` дорівнює email (реєстрація через
-        пошту або Google), і сторінка борщу друкувала це значення як є.
+        12.09.2026 під відгуком на проді стояла пошта цілком (адреса Gmail), потім частина до «@».
+        Але вхід через Google робить username з початку пошти, тож і нік видавав людину (NAV-217).
+        Без імені в профілі автор порожній, і фронтенд пише своє «Користувач N».
         """
         mail_user = User.objects.create_user(username="taster@example.com", password="x")
         review_fields = self._review_payload()
@@ -522,9 +548,26 @@ class TestAuthenticatedEngagement(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         authors = [row["author_username"] for row in response.data["results"]]
-        self.assertIn("taster", authors)
-        self.assertNotIn("taster@example.com", authors)
+        self.assertEqual(authors, [""])
+        self.assertNotIn("taster", response.content.decode())
         self.assertNotIn("@", response.content.decode())
+
+    def test_review_author_is_the_profile_name_with_a_surname_initial(self):
+        """Нік з Google = початок пошти, тож показуємо ім'я з профілю: «Олена К.», а нік ніде."""
+        named = User.objects.create_user(username="olena_koval_1990", email="olena.koval@example.com", password="x")
+        UserProfile.objects.create(user=named, google_id="g-olena", given_name="Олена", surname="Коваль")
+        review_fields = self._review_payload()
+        review_fields["borsch"] = self.borsch
+        Review.objects.create(user=named, **review_fields)
+
+        response = self.client.get(reverse("review-list"))
+
+        authors = [row["author_username"] for row in response.data["results"]]
+        self.assertEqual(authors, ["Олена К."])
+        body = response.content.decode()
+        self.assertNotIn("olena_koval", body)
+        self.assertNotIn("olena.koval", body)
+        self.assertNotIn("Коваль", body)
 
     def test_user_cannot_update_another_users_review(self):
         review_fields = self._review_payload()

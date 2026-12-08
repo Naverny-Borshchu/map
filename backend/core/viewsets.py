@@ -14,25 +14,40 @@ ViewSets Django REST Framework для моделей додатку Core.
 import os
 import uuid
 from django.conf import settings
-from rest_framework import viewsets, status, decorators, parsers, permissions
+from django.http import Http404
+from rest_framework import viewsets, mixins, status, decorators, parsers, permissions
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from django.db import models
+from django.db import models, transaction
+from django.utils import timezone
 from django.db.models import Avg, Count
 
+from . import photo_moderation
+from . import review_rules
+from .borsch_checks import RENAME_PENDING_MESSAGE, RenameRejected, request_rename
+from .borsch_merge import merged_target_id
+from .facts import write_facts
+from .geo import normalize_city
+from .places import get_or_create_place
+from .ratings import public_reviews_q, table_visibility_q
 from .models import PlaceType, Place, Borsch, UserProfile, Review, FavoriteBorsch
 from .ratings import recalculate_borsch_ratings
-from .photo_upload import EXTENSIONS as PHOTO_EXTENSIONS, PhotoRejected, detect_photo_kind
+from .photo_upload import PhotoRejected, detect_photo_kind
 from .serializers import (
     PlaceTypeSerializer,
     PlaceSerializer, PlaceCreateSerializer, PlaceUpdateSerializer,
     BorschSerializer, BorschCreateSerializer, BorschUpdateSerializer,
+    BorschConfirmFactsSerializer,
     UserProfileSerializer, UserProfileUpdateSerializer,
     ReviewSerializer, ReviewCreateSerializer, ReviewUpdateSerializer,
     FavoriteBorschSerializer,
     UserSerializer
 )
-from .permissions import IsAuthenticatedOrReadOnlyUA, IsOwnerOrReadOnly
+from .permissions import (
+    CanEditButOnlyStaffDeletes,
+    IsAuthenticatedOrReadOnlyUA,
+    IsOwnerOrReadOnly,
+)
 from .pagination import CustomPageNumberPagination
 from .throttles import ReviewCreateIPThrottle, ReviewCreateDeviceThrottle
 from django.contrib.auth.models import User
@@ -56,7 +71,7 @@ class PlaceTypeViewSet(viewsets.ReadOnlyModelViewSet):
     
     def get_queryset(self):
         """Отримати список типів, відсортований за назвою."""
-        return PlaceType.objects.all().order_by('label')
+        return PlaceType.objects.all().order_by('label', 'code')
 
 
 # =============================================================================
@@ -71,8 +86,8 @@ class PlaceViewSet(viewsets.ModelViewSet):
     - GET /api/places/ - список всіх закладів
     - GET /api/places/{id}/ - детальна інформація
     - POST /api/places/ - створити заклад (потрібна авторизація)
-    - PATCH /api/places/{id}/ - оновити заклад (потрібна авторизація)
-    - DELETE /api/places/{id}/ - видалити заклад (потрібна авторизація)
+    - PATCH /api/places/{id}/ - оновити заклад (лише модератор, staff)
+    - PUT, DELETE /api/places/{id}/ - лише модератор (staff)
     
     Фільтри:
     - search - пошук по назві та адресі
@@ -80,7 +95,14 @@ class PlaceViewSet(viewsets.ModelViewSet):
     - type - фільтр по типу закладу
     """
     queryset = Place.objects.all()
-    permission_classes = [IsAuthenticatedOrReadOnlyUA]
+    permission_classes = [CanEditButOnlyStaffDeletes]
+    # PATCH цих полів лише staff (див. CanEditButOnlyStaffDeletes): у закладу
+    # фактів, які доповнює будь-хто, нема, тож це всі поля PlaceUpdateSerializer.
+    identity_fields = (
+        'name', 'address', 'location_lat', 'location_lng', 'country', 'city', 'type',
+        'google_place_id',
+    )
+    identity_message = 'Змінити назву, адресу, координати чи тип закладу може лише модератор.'
     pagination_class = CustomPageNumberPagination
     
     def get_serializer_class(self):
@@ -100,7 +122,7 @@ class PlaceViewSet(viewsets.ModelViewSet):
         - city: фільтр по місту
         - type: фільтр по типу закладу (код або назва типу)
         """
-        queryset = Place.objects.all().order_by('name')
+        queryset = Place.objects.all().order_by('name', 'id')
         
         # Пошук по назві та адресі
         search = self.request.query_params.get('search', None)
@@ -110,12 +132,18 @@ class PlaceViewSet(viewsets.ModelViewSet):
                 models.Q(address__icontains=search)
             )
         
+        # Заклад за Google Place ID: «цей заклад з Google у нас уже є?»
+        google_place_id = self.request.query_params.get('google_place_id', None)
+        if google_place_id:
+            queryset = queryset.filter(google_place_id=google_place_id.strip())
+
         # Фільтр по місту
         city = self.request.query_params.get('city', None)
         if city:
             # A selected city is an exact facet, not a text search. Using
             # ``icontains`` made ``city=Київ`` include ``Київська обл.``.
-            queryset = queryset.filter(city__iexact=city.strip())
+            # Same spelling as stored (core/geo.py): ?city=Kyiv finds «Київ».
+            queryset = queryset.filter(city__iexact=normalize_city(city))
         
         # Фільтр по типу закладу (підтримка кодів, назв та масивів)
         place_type = self.request.query_params.get('type', None)
@@ -133,6 +161,21 @@ class PlaceViewSet(viewsets.ModelViewSet):
             )
         
         return queryset
+
+    def create(self, request, *args, **kwargs):
+        """
+        Створити заклад або взяти наявний (core/places.py): той самий
+        google_place_id, або та сама назва ближче ніж за 50 м. Новий: 201,
+        наявний: 200. У відповіді reused: true / false.
+        """
+        serializer = PlaceCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        place, reused = get_or_create_place(serializer.validated_data)
+        data = dict(PlaceCreateSerializer(place).data)
+        data['reused'] = reused
+        return Response(
+            data, status=status.HTTP_200_OK if reused else status.HTTP_201_CREATED
+        )
 
     @action(detail=False, methods=['get'], url_path='cities')
     def cities(self, request):
@@ -175,8 +218,8 @@ class BorschViewSet(viewsets.ModelViewSet):
     - GET /api/borsches/ - список всіх борщів
     - GET /api/borsches/{id}/ - детальна інформація
     - POST /api/borsches/ - створити борщ (потрібна авторизація)
-    - PATCH /api/borsches/{id}/ - оновити борщ (потрібна авторизація)
-    - DELETE /api/borsches/{id}/ - видалити борщ (потрібна авторизація)
+    - PATCH /api/borsches/{id}/ - ціна й грамовка будь-хто з акаунтом, решта полів лише staff
+    - PUT, DELETE /api/borsches/{id}/ - лише модератор (staff)
     
     Фільтри:
     - place_id - фільтр по закладу
@@ -185,11 +228,114 @@ class BorschViewSet(viewsets.ModelViewSet):
     
     Extra actions:
     - POST /api/borsches/{id}/upload_photo/ - завантажити фото борщу
+    - POST /api/borsches/{id}/confirm_facts/ - вписати чи підтвердити ціну й грамовку
+    - POST /api/borsches/{id}/rename/ - нова назва (від staff одразу, інакше після AI)
+
+    Борщ, злитий у інший (NAV-228, core/borsch_merge.py): GET його id дає 301 на
+    той, у який злили; POST upload_photo / confirm_facts / rename діють на нього.
     """
     queryset = Borsch.objects.all()
-    permission_classes = [IsAuthenticatedOrReadOnlyUA]
+    permission_classes = [CanEditButOnlyStaffDeletes]
+    # PATCH цих полів лише staff (див. CanEditButOnlyStaffDeletes). Будь-хто,
+    # хто увійшов, може PATCH лише факти: price_uah і weight_grams. place
+    # PATCH не змінює взагалі (його нема в BorschUpdateSerializer), але від
+    # звичайного акаунта це все одно 403, а не тихе ігнорування.
+    identity_fields = ('name', 'type_meat', 'photo_urls', 'place')
+    identity_message = (
+        "Змінити назву, тип м'яса, фото чи заклад борщу може лише модератор. "
+        'Ціну й грамовку можна: надішліть лише price_uah і weight_grams.'
+    )
+    # Виняток (core/permissions.py): автор борщу може один раз обрати тип
+    # м'яса, поки він «інше» (PATCH лише з type_meat, один із чотирьох кодів).
+    creator_settable_once = ('type_meat', 'other', ('no_meat', 'chicken', 'pork', 'beef'))
+    # POST /api/borsches/: непорожні photo_urls від звичайного акаунта дають
+    # 403 (порожній список чи відсутнє поле працюють як раніше). Фото додає
+    # upload_photo, він приймає лише справжні зображення.
+    staff_only_on_create = ('photo_urls',)
+    create_message = (
+        'Посилання на фото при створенні борщу задає лише модератор. '
+        'Створіть борщ без photo_urls і додайте фото через upload_photo.'
+    )
     pagination_class = CustomPageNumberPagination
     
+    def perform_create(self, serializer):
+        """Запам'ятати, хто додав борщ (з 14.11.2026; старі записи без автора)."""
+        serializer.save(created_by=self.request.user)
+
+    # Дії, які після злиття двійника мають спрацювати на Борщі, у який його злили:
+    # сторінка в застосунку могла відкритись до злиття.
+    FOLLOW_MERGED = ('upload_photo', 'confirm_facts', 'rename')
+
+    def _merged_target(self):
+        pk = self.kwargs.get(self.lookup_url_kwarg or self.lookup_field)
+        try:
+            uuid.UUID(str(pk))
+        except (TypeError, ValueError):
+            return None
+        return merged_target_id(pk)
+
+    def get_object(self):
+        try:
+            return super().get_object()
+        except Http404:
+            if self.action not in self.FOLLOW_MERGED:
+                raise
+            target = self._merged_target()
+            if target is None:
+                raise
+            borsch = Borsch.objects.get(pk=target)
+            self.check_object_permissions(self.request, borsch)
+            return borsch
+
+    def retrieve(self, request, *args, **kwargs):
+        try:
+            return super().retrieve(request, *args, **kwargs)
+        except Http404:
+            target = self._merged_target()
+            if target is None:
+                raise
+            # Відносне посилання: той самий хост і схема, що й у запиті
+            # (map.* чи api.*), fetch іде за ним сам.
+            pk = str(self.kwargs.get(self.lookup_url_kwarg or self.lookup_field))
+            location = request.path.replace(pk, str(target), 1)
+            response = Response(
+                {'merged_into': str(target), 'detail': 'Цей Борщ злито з іншим, тим самим.'},
+                status=status.HTTP_301_MOVED_PERMANENTLY,
+                headers={'Location': location},
+            )
+            response.url = location  # як у HttpResponseRedirect: клієнти, що читають .url
+            return response
+
+    @action(detail=True, methods=['post'], url_path='rename')
+    def rename(self, request, pk=None):
+        """
+        Нова назва Борщу (NAV-228): {"name": "..."}.
+
+        Від staff: одразу, 200 {status: "renamed", borsch}. Від решти: у чергу AI
+        (core/borsch_checks.py), 202 {status: "pending", check_id, message}; назва
+        зміниться, коли AI пропустить (назва того самого Борщу, не іншої страви,
+        не сміття). Порожня, задовга чи та сама назва: 400; забагато пропозицій
+        у черзі: 429.
+        """
+        borsch = self.get_object()
+        try:
+            check = request_rename(borsch, request.data.get('name', ''), request.user)
+        except RenameRejected as rejected:
+            code = (status.HTTP_429_TOO_MANY_REQUESTS if rejected.code == 'too_many'
+                    else status.HTTP_400_BAD_REQUEST)
+            return Response({'error': str(rejected), 'code': rejected.code}, status=code)
+        if check.status == check.STATUS_RENAMED:
+            borsch.refresh_from_db()
+            return Response({
+                'status': 'renamed',
+                'borsch': BorschSerializer(borsch, context={'request': request}).data,
+            })
+        return Response(
+            {'status': 'pending', 'check_id': str(check.id), 'name': check.proposed_name,
+             'message': RENAME_PENDING_MESSAGE},
+            status=status.HTTP_202_ACCEPTED,
+        )
+
     def get_serializer_class(self):
         """Вибір серіалізатора залежно від дії."""
         if self.action == 'create':
@@ -207,7 +353,11 @@ class BorschViewSet(viewsets.ModelViewSet):
         - type_meat: фільтр по типу м'яса
         - min_price, max_price: діапазон цін
         """
-        queryset = Borsch.objects.all().order_by('-overall_rating', 'name')
+        # Хвіст 'id' обов'язковий: order_by() тут замінює Meta.ordering, і без
+        # унікального поля сторінки на Postgres перекриваються (див.
+        # tests/test_pagination_stability.py). Заміряно на проді 14.11.2026
+        # з page_size=20: 282 рядки, лише 253 унікальні борщі.
+        queryset = Borsch.objects.all().order_by('-overall_rating', 'name', 'id')
         
         # Фільтр по закладу (підтримка кількох значень через кому)
         place_id = self.request.query_params.get('place_id', None)
@@ -231,6 +381,30 @@ class BorschViewSet(viewsets.ModelViewSet):
         
         return queryset
     
+    @action(detail=True, methods=['post'], url_path='confirm_facts')
+    def confirm_facts(self, request, pk=None):
+        """
+        Одна відповідь на «Ціна досі 185 грн?» (core/facts.py).
+
+        Тіло: {"price_uah"?: число > 0, "weight_grams"?: ціле > 0,
+        "confirm"?: true | ["price", "weight"]}. Повертає борщ цілком.
+        Значення не стирає ніколи.
+        """
+        borsch = self.get_object()
+        serializer = BorschConfirmFactsSerializer(
+            data=request.data, context={'borsch': borsch, 'request': request}
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        changed = write_facts(
+            borsch,
+            price=data.get('price_uah'),
+            weight=data.get('weight_grams'),
+            confirm=data['confirm'],
+        )
+        borsch.save(update_fields=changed + ['updated_at'])
+        return Response(BorschSerializer(borsch, context={'request': request}).data)
+
     @decorators.action(
         detail=True,
         methods=['post'],
@@ -246,6 +420,11 @@ class BorschViewSet(viewsets.ModelViewSet):
 
         Лише JPEG, PNG і HEIC/HEIF, тип визначається за вмістом
         (див. core/photo_upload.py). Інше: 400, завеликий файл: 413.
+
+        З 16.11.2026 (NAV-218) фото від звичайного акаунта спершу йде на
+        перевірку: 202 {photo_id, status: "pending", message}, файл поза
+        MEDIA_ROOT, photo_urls не змінюється (core/photo_moderation.py). Від
+        staff, або з PHOTO_MODERATION вимкненим, як і раніше: 201 {photo_url}.
         """
         borsch = self.get_object()
         
@@ -268,31 +447,24 @@ class BorschViewSet(viewsets.ModelViewSet):
 
         # Розширення — від справжнього типу, ніколи з імені від клієнта:
         # саме ім'я `x.html` робило з фото сторінку на нашому домені.
-        unique_filename = f"{uuid.uuid4().hex}{PHOTO_EXTENSIONS[kind]}"
-        
-        # Шлях для збереження (URL завжди з прямими слешами; шлях на диску — окремо)
-        rel = ('borsches', str(borsch.id), 'photos')
-        upload_path = '/'.join(rel)
-        full_path = os.path.join(settings.MEDIA_ROOT, *rel)
-        
-        # Створення директорії якщо не існує
-        os.makedirs(full_path, exist_ok=True)
-        
-        # Збереження файлу
-        file_path = os.path.join(full_path, unique_filename)
-        with open(file_path, 'wb+') as destination:
-            for chunk in photo_file.chunks():
-                destination.write(chunk)
-        
-        # Додавання URL до списку photo_urls
-        photo_url = f"{settings.MEDIA_URL}{upload_path}/{unique_filename}"
-        
-        # Оновлення списку фото
-        photo_urls = borsch.photo_urls or []
-        photo_urls.append(photo_url)
-        borsch.photo_urls = photo_urls
-        borsch.save()
-        
+        if photo_moderation.needs_review(request.user):
+            photo = photo_moderation.save_pending(borsch, photo_file, kind, request.user)
+            return Response(
+                {
+                    'photo_id': str(photo.id),
+                    'status': 'pending',
+                    'message': photo_moderation.PENDING_MESSAGE,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        photo_url, file_name = photo_moderation.save_public(borsch, photo_file, kind)
+        if photo_moderation.moderation_enabled():
+            # від staff: одразу схвалено, але з записом у журналі фото
+            photo_moderation.record_public(
+                borsch, file_name, kind, request.user, f'staff:{request.user.username}',
+            )
+
         return Response(
             {'photo_url': photo_url, 'message': 'Фото успішно завантажено'},
             status=status.HTTP_201_CREATED
@@ -303,15 +475,32 @@ class BorschViewSet(viewsets.ModelViewSet):
 # UserProfile ViewSet
 # =============================================================================
 
-class UserProfileViewSet(viewsets.ModelViewSet):
+class UserProfileViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
     """
     ViewSet для профілів користувачів.
     
     GET /api/profile/me/ - отримати профіль поточного користувача
     PATCH /api/profile/me/ - оновити профіль поточного користувача
+
+    Профіль містить пошту й google_id, тому лише для авторизованих, і кожен
+    бачить та змінює тільки свій (staff — усі). Раніше список був публічним,
+    а будь-хто залогінений міг змінити чи видалити чужий профіль (NAV-168).
+    Створення та видалення через API не потрібні: профіль створює вхід через
+    Google або /me/.
     """
-    queryset = UserProfile.objects.all()
-    permission_classes = [IsAuthenticatedOrReadOnlyUA]
+    queryset = UserProfile.objects.select_related('user')
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.user.is_staff:
+            return queryset
+        return queryset.filter(user=self.request.user)
     
     def get_serializer_class(self):
         """Вибір серіалізатора залежно від дії."""
@@ -336,7 +525,8 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         profile, created = UserProfile.objects.get_or_create(
             user=request.user,
             defaults={
-                'given_name': request.user.first_name or request.user.username,
+                # Не username: з Google він дорівнює початку пошти, а given_name показується публічно (NAV-217).
+                'given_name': request.user.first_name or '',
                 'surname': request.user.last_name,
             }
         )
@@ -367,7 +557,10 @@ class ReviewViewSet(viewsets.ModelViewSet):
     Підтримує CRUD операції:
     - GET /api/borsches/{borsch_id}/reviews/ - список відгуків для борщу
     - GET /api/reviews/{id}/ - детальна інформація
-    - POST /api/reviews/ - створити відгук (потрібна авторизація)
+    - POST /api/reviews/ - створити відгук (потрібна авторизація); повторна
+      оцінка того самого Борщу оновлює наявну (200, updated: true), нових не
+      більше DAILY_REVIEW_LIMIT за день (core/review_rules.py)
+    - GET /api/reviews/today/?borsch=<id> - скільки ще можна сьогодні
     - PATCH /api/reviews/{id}/ - оновити відгук (потрібна авторизація)
     - DELETE /api/reviews/{id}/ - видалити відгук (потрібна авторизація)
     
@@ -407,20 +600,102 @@ class ReviewViewSet(viewsets.ModelViewSet):
         Параметр запиту:
         - borsch_id: фільтр по борщу (обов'язковий для list)
         """
-        queryset = Review.objects.all().order_by('-created_at')
+        queryset = Review.objects.all().order_by('-created_at', 'id')
         
         # Фільтр по борщу
         borsch_id = self.request.query_params.get('borsch_id', None)
         if borsch_id:
             queryset = queryset.filter(borsch_id=borsch_id)
 
+        # Оцінки «Столу», які ще не публічні (гості незакритого столу, будь-хто
+        # за відкритим столом наосліп), не видно ні в списку, ні за id, ні
+        # в ?mine=true: інакше borsch_name видав би, який борщ під яким номером.
         if self.request.query_params.get('mine', '').lower() == 'true':
             if not self.request.user.is_authenticated:
                 return queryset.none()
-            queryset = queryset.filter(user=self.request.user)
+            # Автор бачить і свою позначену модератором оцінку (NAV-217):
+            # вона лише не рахується й не показується публічно.
+            return queryset.filter(user=self.request.user).filter(table_visibility_q())
 
-        return queryset
+        return queryset.filter(public_reviews_q())
     
+    def create(self, request, *args, **kwargs):
+        """
+        Нова оцінка (201, updated: false) або оновлення наявної оцінки цього
+        Борщу від цієї людини (200, updated: true), core/review_rules.py.
+        Нова понад денний ліміт: 429 code daily_limit.
+        """
+        serializer = self.get_serializer(data=self._follow_merged_borsch(request.data))
+        serializer.is_valid(raise_exception=True)
+        borsch = serializer.validated_data['borsch']
+        who = review_rules.identity(request.user)
+
+        with transaction.atomic():
+            # Замок на акаунт: дві одночасні оцінки однієї людини не створять
+            # ні двох оцінок того самого Борщу, ні третьої за день.
+            User.objects.select_for_update().filter(pk=request.user.pk).first()
+            review = review_rules.existing_review(borsch.pk, who)
+            updated = review is not None
+            if updated:
+                review_rules.replace_payload(review, serializer.validated_data)
+                review.save()
+            else:
+                over = review_rules.limit_reached(who, is_staff=request.user.is_staff)
+                if over:
+                    seconds = int((review_rules.kyiv_day()[1] - timezone.now()).total_seconds())
+                    return Response(
+                        over, status=status.HTTP_429_TOO_MANY_REQUESTS,
+                        headers={'Retry-After': str(max(seconds, 1))},
+                    )
+                review = serializer.save(user=request.user, temp_user_id='')
+
+        self._recalculate_borsch_ratings(review.borsch)
+        data = dict(ReviewCreateSerializer(review, context=self.get_serializer_context()).data)
+        data['updated'] = updated
+        return Response(data, status=status.HTTP_200_OK if updated else status.HTTP_201_CREATED)
+
+    @staticmethod
+    def _follow_merged_borsch(data):
+        """
+        Оцінка Борщу, який тим часом злили з іншим (NAV-228): чернетка миски чи
+        відкрита сторінка ще тримають старий id. Оцінка йде Борщу, у який злили.
+        """
+        borsch_id = data.get('borsch') if hasattr(data, 'get') else None
+        try:
+            uuid.UUID(str(borsch_id))
+        except (TypeError, ValueError):
+            return data
+        if Borsch.objects.filter(pk=borsch_id).exists():
+            return data
+        target = merged_target_id(borsch_id)
+        if target is None:
+            return data
+        data = data.copy() if hasattr(data, 'copy') else dict(data)
+        data['borsch'] = str(target)
+        return data
+
+    @action(detail=False, methods=['get'], url_path='today')
+    def today(self, request):
+        """
+        Скільки нових оцінок людина вже має сьогодні і чи цей Борщ вона вже
+        оцінювала (тоді нова оцінка лише оновить стару і ліміт не діє).
+        З акаунтом або з ?temp_user_id= для гостя.
+        """
+        who = review_rules.identity(request.user, request.query_params.get('temp_user_id', ''))
+        if who is None:
+            return Response(
+                {'detail': 'Потрібен вхід або temp_user_id.', 'code': 'no_identity'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        borsch_id = request.query_params.get('borsch') or None
+        if borsch_id:
+            try:
+                uuid.UUID(str(borsch_id))
+            except ValueError:
+                return Response({'borsch': ['Це не id Борщу.']}, status=status.HTTP_400_BAD_REQUEST)
+        is_staff = bool(request.user.is_authenticated and request.user.is_staff)
+        return Response(review_rules.today_state(who, borsch_id, is_staff=is_staff))
+
     def perform_create(self, serializer):
         """Створити відгук від поточного користувача й оновити агрегати."""
         review = serializer.save(user=self.request.user, temp_user_id='')
@@ -483,7 +758,7 @@ class FavoriteBorschViewSet(viewsets.ModelViewSet):
         if self.request.user.is_authenticated:
             return FavoriteBorsch.objects.filter(
                 user=self.request.user
-            ).order_by('-added_at')
+            ).order_by('-added_at', 'id')
         return FavoriteBorsch.objects.none()
     
     def perform_create(self, serializer):
@@ -503,10 +778,11 @@ class UserViewSet(viewsets.ReadOnlyModelViewSet):
     """
     ViewSet для користувачів.
     
-    Тільки читання (список та детальна інформація).
-    Використовується для відображення авторів відгуків.
+    Тільки читання (список та детальна інформація), тільки для staff:
+    серіалізатор віддає пошту, а список раніше був публічним (NAV-168).
+    Автора відгуку показує сам ReviewSerializer (author_username).
     """
-    queryset = User.objects.all()
+    queryset = User.objects.order_by('id')
     serializer_class = UserSerializer
-    permission_classes = [IsAuthenticatedOrReadOnlyUA]
+    permission_classes = [permissions.IsAdminUser]
     pagination_class = CustomPageNumberPagination

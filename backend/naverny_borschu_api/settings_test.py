@@ -25,3 +25,7 @@ DATABASES = {
 # Фіксований audience для unit-тестів (реальна верифікація не викликається — mock).
 GOOGLE_OAUTH_CLIENT_IDS = ["test-google-client-id.apps.googleusercontent.com"]
 
+# Фото на перевірці в тестах лягають у тимчасовий каталог, а не в репозиторій
+# (тести, яким важливо, ставлять свій через override_settings).
+import tempfile as _tempfile  # noqa: E402
+PENDING_PHOTOS_ROOT = Path(_tempfile.mkdtemp(prefix="nb-test-pending-"))

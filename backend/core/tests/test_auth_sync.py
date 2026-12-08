@@ -114,7 +114,8 @@ class AuthenticatedEngagementSyncTests(APITestCase):
         self.assertEqual(review.user, self.user)
         self.assertEqual(reviews_reload.status_code, status.HTTP_200_OK)
         self.assertEqual(reviews_reload.data["count"], 1)
-        self.assertEqual(reviews_reload.data["results"][0]["author_username"], "sync-user")
+        # без імені в профілі нік не показується (NAV-217): він з Google = початок пошти
+        self.assertEqual(reviews_reload.data["results"][0]["author_username"], "")
         self.assertEqual(borsch_reload.status_code, status.HTTP_200_OK)
         self.assertEqual(Decimal(borsch_reload.data["overall_rating"]), Decimal("8.0"))
         self.assertEqual(borsch_reload.data["rating_count"], 1)

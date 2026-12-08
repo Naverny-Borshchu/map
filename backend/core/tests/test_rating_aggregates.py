@@ -185,3 +185,99 @@ class ApiPathStillUpdatesRatingsTest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.borsch.refresh_from_db()
         self.assertEqual(self.borsch.overall_rating, Decimal('9.0'))
+
+
+class FlaggedReviewsDoNotCountTest(RatingAggregateBaseCase):
+    """
+    NAV-217, 16.11.2026: the anonymous-review throttle flagged repeat and bulk
+    ratings from single test devices, but the flag changed nothing, so those
+    ratings still made up the public score (a borsch shown at 8.0 was 5.0
+    without them). A flagged review must stay in the database and count nowhere.
+    """
+
+    def test_flagging_a_review_takes_it_out_of_the_rating(self):
+        make_review(self.borsch, '6.0')
+        noisy = make_review(self.borsch, '10.0')
+        self.assertEqual(self.overall(), Decimal('8.0'))
+
+        noisy.is_flagged = True
+        noisy.moderation_reason = 'Повторна оцінка того самого борщу з одного device ID за 24 години.'
+        noisy.save()
+
+        self.assertEqual(self.overall(), Decimal('6.0'))
+        self.assertTrue(Review.objects.filter(pk=noisy.pk).exists())
+
+    def test_unflagging_brings_it_back(self):
+        make_review(self.borsch, '6.0')
+        noisy = make_review(self.borsch, '10.0', is_flagged=True)
+        self.assertEqual(self.overall(), Decimal('6.0'))
+
+        noisy.is_flagged = False
+        noisy.save()
+
+        self.assertEqual(self.overall(), Decimal('8.0'))
+
+    def test_a_borsch_with_only_flagged_reviews_reads_as_unrated(self):
+        make_review(self.borsch, '10.0', is_flagged=True)
+        self.assertEqual(self.overall(), Decimal('0.0'))
+
+    def test_counts_publicly_agrees_with_the_queryset_rule(self):
+        kept = make_review(self.borsch, '7.0')
+        flagged = make_review(self.borsch, '9.0', is_flagged=True)
+        self.assertTrue(kept.counts_publicly)
+        self.assertFalse(flagged.counts_publicly)
+
+    def test_recalculate_finds_and_fixes_a_score_stored_with_the_flagged_one(self):
+        make_review(self.borsch, '4.0')
+        make_review(self.borsch, '10.0', is_flagged=True)
+        # the production state before this fix: the stored mean still included it
+        Borsch.objects.filter(pk=self.borsch.pk).update(overall_rating=Decimal('7.0'))
+
+        out = StringIO()
+        call_command('recalculate_borsch_ratings', stdout=out)
+
+        self.assertIn('fixed 1', out.getvalue())
+        self.assertEqual(self.overall(), Decimal('4.0'))
+
+
+class FlaggedReviewsApiTest(APITestCase):
+    """The map reads rating_count / ratings[] and /api/reviews/; the author still sees their own."""
+
+    def setUp(self):
+        place_type = PlaceType.objects.create(code='R', label='Ресторан')
+        place = Place.objects.create(
+            name='Заклад', address='вул. Тестова, 1',
+            location_lat=Decimal('50.450100'), location_lng=Decimal('30.523400'),
+            country='Україна', city='Київ', type=place_type,
+        )
+        self.borsch = Borsch.objects.create(
+            place=place, name='Борщ', type_meat='beef',
+            price_uah=Decimal('150.00'), weight_grams=400, photo_urls=[],
+        )
+        self.user = User.objects.create_user(username='author', password='pass12345')
+        self.clean = make_review(self.borsch, '6.0')
+        scores = {f: Decimal('10.0') for f in ('rating_salt', 'rating_meat', 'rating_beet',
+                                              'rating_density', 'rating_aftertaste', 'rating_serving')}
+        self.flagged = Review.objects.create(borsch=self.borsch, user=self.user, message='',
+                                             overall_rating=Decimal('10.0'), is_flagged=True, **scores)
+
+    @staticmethod
+    def _ids(response):
+        data = response.json()
+        rows = data['results'] if isinstance(data, dict) and 'results' in data else data
+        return {row['id'] for row in rows}
+
+    def test_borsch_detail_ignores_the_flagged_review(self):
+        data = self.client.get(f'/api/borsches/{self.borsch.id}/').json()
+        self.assertEqual(data['rating_count'], 1)
+        self.assertEqual(len(data['ratings']), 1)
+        self.assertEqual(Decimal(str(data['overall_rating'])), Decimal('6.0'))
+
+    def test_public_review_list_hides_it(self):
+        ids = self._ids(self.client.get(f'/api/reviews/?borsch_id={self.borsch.id}'))
+        self.assertEqual(ids, {str(self.clean.id)})
+
+    def test_the_author_still_sees_it_in_mine(self):
+        self.client.force_authenticate(user=self.user)
+        ids = self._ids(self.client.get('/api/reviews/?mine=true'))
+        self.assertIn(str(self.flagged.id), ids)
