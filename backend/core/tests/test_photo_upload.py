@@ -115,7 +115,9 @@ class UploadPhotoOnlyImagesTest(APITestCase):
         self.user = User.objects.create_user(username='u', email='u@example.com', password='x' * 12)
         self.client.force_authenticate(self.user)
         self.media = tempfile.mkdtemp(prefix='test_media_')
-        self.override = override_settings(MEDIA_ROOT=self.media, MEDIA_URL='/media/')
+        # Ці тести про перевірку типу файла на старому шляху (одразу публічно);
+        # той самий тип перевіряється й перед чергою, див. test_photo_guard.py.
+        self.override = override_settings(MEDIA_ROOT=self.media, MEDIA_URL='/media/', PHOTO_MODERATION=False)
         self.override.enable()
         self.url = f'/api/borsches/{self.borsch.id}/upload_photo/'
 

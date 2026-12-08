@@ -166,6 +166,17 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'  # Директива для збору �
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# Нові фото від людей спершу лежать тут, поза MEDIA_ROOT (nginx віддає лише
+# MEDIA_ROOT), і стають публічними лише після перевірки (core/photo_moderation.py).
+PENDING_PHOTOS_ROOT = Path(os.getenv('PENDING_PHOTOS_ROOT', str(BASE_DIR / 'pending_photos')))
+# Перевірка нових фото: увімкнено за замовчуванням; 0 / false / off вимикає
+# (тоді upload_photo працює як до 16.11.2026: одразу публічно, 201).
+PHOTO_MODERATION = os.getenv('PHOTO_MODERATION', '1').strip().lower() not in ('0', 'false', 'no', 'off')
+
+# Скільки НОВИХ оцінок поза Столом людина може створити за календарний день за
+# київським часом (core/review_rules.py); 0 вимикає ліміт.
+DAILY_REVIEW_LIMIT = int(os.getenv('DAILY_REVIEW_LIMIT', '2') or 0)
+
 # CORS налаштування
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:3000",
@@ -176,7 +187,7 @@ CORS_ALLOWED_ORIGINS = [
     "https://navernyborshchu.com",
 ]
 CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOW_HEADERS = (*default_headers, "x-device-id")
+CORS_ALLOW_HEADERS = (*default_headers, "x-device-id", "x-table-guest-token")
 
 # Тип первинного ключа за замовчуванням
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
@@ -212,6 +223,17 @@ REST_FRAMEWORK = {
         # device ID — накрутку з одного браузера за різних IP.
         'review_create_ip': '10/hour',
         'review_create_device': '10/day',
+        # «Стіл» (core/throttles.py): застілля в одному Wi-Fi, тож свої ліміти.
+        # Для великої події їх можна підняти тут, без змін у коді.
+        'table_anon': '300/min',
+        'table_create': '20/day',
+        'table_review_ip': '600/hour',
+        'table_review_actor': '120/hour',
+        'table_guest_join_ip': '120/hour',
+        'table_claim': '30/hour',
+        # «Тут є Борщ» (core/throttles.py)
+        'tip_create': '20/day',
+        'tip_vote': '120/hour',
         # Мапа пам'яті: це перша лінія (кеш процесу, свій у кожного воркера).
         # Справжні ліміти на людину рахує база, memory/limits.py.
         'memory_start': '60/hour',
@@ -262,3 +284,6 @@ _raw_google_ids = os.getenv(
     os.getenv('GOOGLE_OAUTH_CLIENT_ID', ''),
 )
 GOOGLE_OAUTH_CLIENT_IDS = [x.strip() for x in _raw_google_ids.split(',') if x.strip()]
+
+# «Стіл»: куди веде посилання й QR столу (маршрут фронтенду /t/<код>).
+TABLE_SHARE_BASE_URL = os.getenv('TABLE_SHARE_BASE_URL', 'https://map.navernyborshchu.com/t/')

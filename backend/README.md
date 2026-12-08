@@ -3,7 +3,8 @@
 REST API проєкту — те, що стоїть за
 [api.navernyborshchu.com](https://api.navernyborshchu.com).
 
-Django 4.2 + DRF + SimpleJWT + PostgreSQL. Застосунок один — `core`.
+Django 5.2 LTS + DRF + SimpleJWT + PostgreSQL. Застосунки: `core` (Борщі, заклади, відгуки, «Стіл»)
+і `memory` (мапа памʼяті, `/pamyat`).
 
 ```bash
 python3 -m venv venv && source venv/bin/activate

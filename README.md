@@ -61,7 +61,7 @@
 ```
 map/
 ├── frontend/        React 19 (CRA) + SCSS-модулі + Google Maps JS API
-├── backend/         Django 4.2 + DRF + SimpleJWT + PostgreSQL
+├── backend/         Django 5.2 LTS + DRF + SimpleJWT + PostgreSQL
 ├── deploy/          довідкові конфіги бойового середовища
 ├── docs/            архітектура, локальна розробка, деплой, API
 └── .github/         CI/CD, шаблони задач і PR
@@ -69,7 +69,7 @@ map/
 
 | | Фронтенд | Бекенд |
 |---|---|---|
-| Стек | React 19, react-router 7, `@react-google-maps/api`, SCSS-модулі | Django 4.2, DRF, SimpleJWT, PostgreSQL, WhiteNoise |
+| Стек | React 19, react-router 7, `@react-google-maps/api`, SCSS-модулі | Django 5.2 LTS, DRF, SimpleJWT, PostgreSQL, WhiteNoise |
 | Вхід | Google Sign-In (`@react-oauth/google`) | верифікація Google ID token → власні JWT |
 | Тести | `react-scripts test` (Jest + Testing Library), 119 тестів | `pytest` на SQLite, 55 тестів |
 | Прод | [map.navernyborshchu.com](https://map.navernyborshchu.com) | [api.navernyborshchu.com](https://api.navernyborshchu.com) |

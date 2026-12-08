@@ -12,11 +12,19 @@
 - /api/favorites/ - обрані борщі
 - /api/place-types/ - типи закладів
 - /api/users/ - користувачі
+- /api/tables/ - «Стіл»: спільна оцінка на застіллі (core/views_tables.py)
+- /api/tips/ - «Я знаю, тут є Борщ» (core/views_tips.py)
+- /api/photo-moderation/ - перевірка нових фото (core/views_photos.py)
+- /api/borsch-checks/ - AI: двійники Борщу й нові назви (core/views_borsch_checks.py)
 """
 
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views_auth import GoogleAuthView, LogoutView, TokenRefreshView
+from .views_tables import TableViewSet
+from .views_tips import TipViewSet
+from .views_photos import PhotoModerationViewSet
+from .views_borsch_checks import BorschCheckViewSet
 from .viewsets import (
     PlaceTypeViewSet,
     PlaceViewSet,
@@ -42,6 +50,10 @@ router.register(r'profile', UserProfileViewSet, basename='profile')
 router.register(r'reviews', ReviewViewSet, basename='review')
 router.register(r'favorites', FavoriteBorschViewSet, basename='favorite')
 router.register(r'users', UserViewSet, basename='user')
+router.register(r'tables', TableViewSet, basename='table')
+router.register(r'tips', TipViewSet, basename='tip')
+router.register(r'photo-moderation', PhotoModerationViewSet, basename='photo-moderation')
+router.register(r'borsch-checks', BorschCheckViewSet, basename='borsch-check')
 
 
 # URL patterns для API

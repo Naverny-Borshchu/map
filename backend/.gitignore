@@ -1,0 +1,4 @@
+# Python bytecode: Python writes it on every start, so tracked .pyc files made the
+# production checkout look hand-edited to the drift check (16.11.2026).
+__pycache__/
+*.py[cod]
