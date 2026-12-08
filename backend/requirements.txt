@@ -4,7 +4,7 @@
 # Python 3.14 офіційно підтримується з 5.2.8. Нижні межі: версії з підтримкою
 # Django 5.2 і Python 3.14 (16.11.2026; simplejwt 5.5.1 остання, заявляє до
 # 3.13, тести на 3.14 зелені).
-django>=5.2.19,<5.3       # Django фреймворк (LTS до квітня 2028)
+django>=6.1.4,<6.2       # Django фреймворк (LTS до квітня 2028)
 djangorestframework>=3.17,<3.18     # Django REST Framework для API (3.18 міняє формат помилок many=True)
 djangorestframework-simplejwt>=5.5.1,<6  # JWT (access/refresh) для API
 django-cors-headers>=4.9,<5         # CORS підтримка
