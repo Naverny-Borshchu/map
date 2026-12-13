@@ -4,16 +4,20 @@ import { I18nProvider } from '../../i18n';
 import { GoogleAuth } from './GoogleAuth';
 import { track } from '../../analytics';
 
-jest.mock('../../analytics', () => ({ track: jest.fn() }));
+jest.mock('../../analytics', () => ({ track: jest.fn(), distinctId: () => '019b1a2c-7d4e-7f00-8a11-0123456789ab' }));
 // jsdom lives on http://localhost and only https pages can be handed over;
 // the payload itself is the real one
 jest.mock('../../services/handoff', () => {
   const real = jest.requireActual('../../services/handoff');
-  return { ...real, handoffUrl: () => real.handoffUrl().replace('http://localhost', 'https://map.navernyborshchu.com') };
+  return { ...real, handoffUrl: (href, opts) => real.handoffUrl(href, opts).replace('http://localhost', 'https://map.navernyborshchu.com') };
 });
 
 const THREADS_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_6_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/23G83 Barcelona 456.0.0.32.61 (iPhone18,1; iOS 26_6_1; uk_UA; uk; scale=3.00; 1206x2622; IABMV/1; 1114829568)';
 const realUA = navigator.userAgent;
+const decodeHandoff = (link) => {
+  const b64 = new URL(link).searchParams.get('nb_handoff').replace(/-/g, '+').replace(/_/g, '/');
+  return JSON.parse(decodeURIComponent(escape(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)))));
+};
 const setUA = (ua) => Object.defineProperty(window.navigator, 'userAgent', { value: ua, configurable: true });
 
 // Google Identity Services, as much of it as the component touches
@@ -200,6 +204,50 @@ describe('inside Threads', () => {
     expect(assigned).toHaveLength(1);
     expect(assigned[0]).toMatch(/^x-safari-https:\/\/map\.navernyborshchu\.com\/borsch\/abc\/evaluations\?nb_handoff=[A-Za-z0-9_-]+$/);
     expect(track).toHaveBeenCalledWith('auth_open_in_browser', { app: 'Threads', os: 'ios', scheme: true });
+    // the first step of the funnel, and its id in the link for the next two
+    const click = track.mock.calls.find(([name]) => name === 'handoff_click')[1];
+    expect(click).toEqual({
+      handoff_id: expect.stringMatching(/^[a-z0-9]{6,40}$/),
+      handoff_source: 'threads',
+      handoff_kind: 'rate',
+      handoff_via: 'open',
+      carried: true,
+      os: 'ios',
+      scheme: true,
+    });
+    const sent = decodeHandoff(assigned[0].replace('x-safari-https://', 'https://'));
+    expect(sent.m).toEqual({
+      id: click.handoff_id,
+      source: 'threads',
+      kind: 'rate',
+      via: 'open',
+      ph: '019b1a2c-7d4e-7f00-8a11-0123456789ab',
+      at: expect.any(Number),
+    });
+    expect(Math.abs(sent.m.at - Date.now() / 1000)).toBeLessThan(60);
+  });
+
+  it('one panel, one id: the address, the button and the copied link share it', async () => {
+    installGoogle();
+    window.history.replaceState(null, '', '/borsch/abc/evaluations');
+    sessionStorage.setItem('nb:quest-draft:rate:abc', JSON.stringify({ version: 2, step: 9, values: { answers: { overall: 8 }, comment: '' } }));
+    const writeText = jest.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      const { unmount } = renderAuth();
+      const inAddress = decodeHandoff(window.location.href).m;
+      expect(inAddress).toMatchObject({ source: 'threads', kind: 'rate', via: 'address' });
+      await userEvent.click(screen.getByRole('button', { name: 'Скопіювати посилання' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalled());
+      const copied = decodeHandoff(writeText.mock.calls[0][0]).m;
+      expect(copied).toMatchObject({ id: inAddress.id, via: 'copy' });
+      expect(track).toHaveBeenCalledWith('handoff_click', expect.objectContaining({
+        handoff_id: inAddress.id, handoff_via: 'copy', carried: true, ok: true,
+      }));
+      unmount();
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
   });
 
   it('copies the link for the ⋯ menu route', async () => {

@@ -15,6 +15,7 @@ import { FactsQuestion } from '../../components/FactsQuestion';
 import { MeatQuestion } from '../../components/MeatQuestion';
 import { usePlaces } from '../../context/PlacesContext';
 import { track } from '../../analytics';
+import { trackHandoffSaved } from '../../services/handoff';
 import { deleteDraft, getDraft, updateDraft } from '../../services/bowlDrafts';
 import { ensureBowlTargets } from '../../services/bowlTargets';
 import style from './EvaluationsPage.module.scss';
@@ -246,6 +247,8 @@ export const EvaluationsPage = ({ borschId: propId, bowl = null, initialPhotos =
         localStorage.setItem('nb_xp', String(newTotal));
         setXpTotal(newTotal);
         window.dispatchEvent(new Event('borschDataUpdated'));
+        // came by a link from the app's browser: the funnel's last step (NAV-249)
+        trackHandoffSaved(draftKey, track, { borsch_id: targetId, updated });
         clearSessionDraft(draftKey);
         setIsSent(true);
       } catch (err) {

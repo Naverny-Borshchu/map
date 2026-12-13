@@ -93,6 +93,50 @@ const finite = (value, lo, hi) => Number.isFinite(Number(value)) && Number(value
   : null;
 const MEAT_TYPES = new Set(["Без м'яса", 'Курка', 'Свинина', 'Яловичина', 'Інше']);
 
+/**
+ * Who handed the page over, for the funnel in PostHog (NAV-249): the tap in
+ * the app's browser, the arrival here, the save after signing in. Nothing in
+ * it reaches the page or the server, only analytics, and it is rebuilt from
+ * known values like everything else in the link.
+ *  - id: one per sign-in panel, the same in every link it makes;
+ *  - source: the app (utils/inAppBrowser), lower case, or «webview»;
+ *  - kind: what the page holds, a rating (`rate`), a bowl, an added borshch
+ *    (`add`), or `none`;
+ *  - via: the «Open in Safari» button, «Copy link», or the address the app's
+ *    own ⋯ menu opens;
+ *  - ph: the PostHog id of the visitor in the app's browser, so that both
+ *    browsers count as one person (analytics.linkHandoffVisitor);
+ *  - at: when the link was made, in seconds. A link copied from the address
+ *    can be pasted anywhere and opened by somebody else days later; only a
+ *    fresh one joins the two visitors (HANDOFF_FRESH_S).
+ */
+const META_SOURCES = new Set(['threads', 'instagram', 'facebook', 'tiktok', 'linkedin', 'snapchat', 'line', 'webview']);
+const META_KINDS = new Set(['rate', 'bowl', 'add', 'none']);
+const META_VIA = new Set(['open', 'copy', 'address']);
+const META_ID = /^[A-Za-z0-9_-]{6,40}$/;
+const META_PH = /^[A-Za-z0-9_-]{8,64}$/;
+export const HANDOFF_FRESH_S = 60 * 60;
+
+export const sanitizeMeta = (raw) => {
+  if (!isPlainObject(raw) || typeof raw.id !== 'string' || !META_ID.test(raw.id)) return null;
+  return {
+    id: raw.id,
+    source: META_SOURCES.has(raw.source) ? raw.source : 'webview',
+    kind: META_KINDS.has(raw.kind) ? raw.kind : 'none',
+    via: META_VIA.has(raw.via) ? raw.via : 'address',
+    ...(typeof raw.ph === 'string' && META_PH.test(raw.ph) ? { ph: raw.ph } : {}),
+    ...(Number.isSafeInteger(raw.at) && raw.at > 0 ? { at: raw.at } : {}),
+  };
+};
+
+/** Seconds since the link was made, or null when it does not say. */
+export const handoffAge = (meta, now = Date.now()) => (
+  meta && Number.isSafeInteger(meta.at) ? Math.round(now / 1000) - meta.at : null
+);
+
+/** What a page is, for the funnel: the kind of its draft, or `none`. */
+export const handoffKind = (pathname = window.location.pathname) => pageDraft(pathname)?.kind || 'none';
+
 /** A complete add flow rebuilt from known fields. No server ids or progress
  * cross browsers: a link must never choose an existing record or resume a
  * partially written transaction on somebody else's account. */
@@ -213,8 +257,12 @@ export const canHandoff = (pathname = window.location.pathname) => {
  * itself, so what does is somebody else's: the other query parameters go
  * first (an ad click id, say), and only then is the comment cut, from the
  * end. The answers always travel.
+ *
+ * `meta` (sanitizeMeta) rides along for the funnel. A page with nothing to
+ * carry keeps its plain address all the same: there the person starts over,
+ * and the funnel is about what travels.
  */
-export const handoffUrl = (href = window.location.href, { maxLength = MAX_URL } = {}) => {
+export const handoffUrl = (href = window.location.href, { maxLength = MAX_URL, meta = null } = {}) => {
   const url = new URL(href);
   url.searchParams.delete(HANDOFF_PARAM);
   let payload = null;
@@ -224,6 +272,8 @@ export const handoffUrl = (href = window.location.href, { maxLength = MAX_URL } 
     payload = null;
   }
   if (!payload) return url.toString();
+  const m = sanitizeMeta(meta);
+  if (m) payload = { ...payload, m };
 
   const payloadComment = payload.add ? payload.add.values.comment : payload.draft.comment;
   const build = (base, comment) => {
@@ -283,7 +333,9 @@ const resolveBowl = async (bowlId, borschId, lookupBorsch) => {
  * lookupBorsch(id) reads a borshch from the map (borschAPI.getById), for the
  * names of a carried bowl.
  *
- * Returns what was restored, for the analytics event, or null.
+ * Returns what was restored, for the analytics event, or null. With the
+ * funnel's `meta` in the link, the result carries it, and so does the draft
+ * written (`handoffMeta`), for the save that may follow (trackHandoffSaved).
  */
 export const applyHandoff = ({ lookupBorsch = null, now = Date.now() } = {}) => {
   let url;
@@ -309,24 +361,28 @@ export const applyHandoff = ({ lookupBorsch = null, now = Date.now() } = {}) => 
   }
   if (!isPlainObject(payload) || payload.v !== VERSION) return null;
 
+  const meta = sanitizeMeta(payload.m);
+  const result = (drafts, bowl) => (meta ? { drafts, bowl, meta } : { drafts, bowl });
+  const withMeta = (draft) => (meta ? { ...draft, handoffMeta: meta } : draft);
+
   const target = pageDraft(url.pathname);
   const store = session();
-  if (!target || !store) return { drafts: 0, bowl: false };
-  if (readSessionDraft(target.key)) return { drafts: 0, bowl: false };
+  if (!target || !store) return result(0, false);
+  if (readSessionDraft(target.key)) return result(0, false);
 
   if (target.kind === 'add') {
     const add = sanitizeAddDraft(payload.add);
-    if (!add) return { drafts: 0, bowl: false };
+    if (!add) return result(0, false);
     try {
-      store.setItem(target.key, JSON.stringify(add));
+      store.setItem(target.key, JSON.stringify(withMeta(add)));
     } catch (e) {
-      return { drafts: 0, bowl: false };
+      return result(0, false);
     }
-    return { drafts: 1, bowl: false };
+    return result(1, false);
   }
 
   const draft = sanitizeDraft(payload.draft);
-  if (!draft) return { drafts: 0, bowl: false };
+  if (!draft) return result(0, false);
   let bowl = false;
   if (target.kind === 'bowl') {
     const had = getDraft(target.id, now);
@@ -335,16 +391,35 @@ export const applyHandoff = ({ lookupBorsch = null, now = Date.now() } = {}) => 
         ? importDraft(payload.bowl, now)
         : null;
       // answers for a bowl this browser does not have would land nowhere
-      if (!carried) return { drafts: 0, bowl: false };
+      if (!carried) return result(0, false);
       bowl = true;
       if (lookupBorsch) resolveBowl(carried.id, carried.borsch.id, lookupBorsch);
     }
   }
 
   try {
-    store.setItem(target.key, JSON.stringify(draft));
+    store.setItem(target.key, JSON.stringify(withMeta(draft)));
   } catch (e) {
-    return { drafts: 0, bowl };
+    return result(0, bowl);
   }
-  return { drafts: 1, bowl };
+  return result(1, bowl);
+};
+
+/**
+ * The last step of the funnel: a carried draft has just been saved on the
+ * server. Call before the draft is cleared; a draft that did not come by a
+ * link with `meta` sends nothing. `track` is analytics.track, passed in so
+ * this module stays free of the SDK.
+ */
+export const trackHandoffSaved = (key, track, extra = {}) => {
+  const meta = sanitizeMeta(readSessionDraft(key)?.handoffMeta);
+  if (!meta) return false;
+  track('handoff_saved', {
+    handoff_id: meta.id,
+    handoff_source: meta.source,
+    handoff_kind: meta.kind,
+    handoff_via: meta.via,
+    ...extra,
+  });
+  return true;
 };
