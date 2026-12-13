@@ -12,6 +12,8 @@ import { inAppMode } from "../../utils/inAppMode";
 // there (blocker, network). The wait itself goes on: a slow script that turns
 // up later still gets its button.
 const SLOW_MS = 8000;
+// How long the in-app panel waits for PostHog flags before logging its mode
+const FLAGS_WAIT_MS = 3000;
 
 const gsi = () => (typeof window !== "undefined" ? window.google?.accounts?.id : undefined);
 
@@ -110,7 +112,22 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
     // `open` leads with «Відкрити в Safari», `copy` with «Скопіювати
     // посилання» and the ⋯ menu (utils/inAppMode); flags may load later
     const [mode, setMode] = useState(() => (inApp ? inAppMode() : null));
-    useEffect(() => (inApp ? onFeatureFlags(() => setMode(inAppMode())) : undefined), [inApp]);
+    // Someone straight from Threads has no flags cached yet: until they
+    // arrive (or FLAGS_WAIT_MS pass, PostHog blocked) the mode is a guess,
+    // and the panel event would log `open` for a panel that turns to `copy`
+    const [flags, setFlags] = useState(null);
+    useEffect(() => {
+        if (!inApp) return undefined;
+        const off = onFeatureFlags(() => {
+            setMode(inAppMode());
+            setFlags((known) => known || "loaded");
+        });
+        const timer = setTimeout(() => setFlags((known) => known || "timeout"), FLAGS_WAIT_MS);
+        return () => {
+            off();
+            clearTimeout(timer);
+        };
+    }, [inApp]);
     const copyMode = mode === "copy";
     const trackClick = (via, extra) => {
         if (!funnel) return;
@@ -128,7 +145,7 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
     // the funnel's step zero: the panel was on screen, in this mode
     const shown = useRef(false);
     useEffect(() => {
-        if (!funnel || shown.current) return;
+        if (!funnel || !flags || shown.current) return;
         shown.current = true;
         track("handoff_panel_shown", {
             handoff_id: funnel.id,
@@ -138,8 +155,9 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
             os: inApp?.os,
             mode,
             can_open: canOpen,
+            flags,
         });
-    }, [funnel, carry, inApp, mode, canOpen]);
+    }, [funnel, flags, carry, inApp, mode, canOpen]);
     const [ready, setReady] = useState(() => Boolean(gsi()));
     const [slow, setSlow] = useState(false);
     const [busy, setBusy] = useState(false);
