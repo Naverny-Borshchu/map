@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FcGoogle } from "react-icons/fc";
 import style from "./GoogleAuth.module.css";
 import { useI18n } from "../../i18n";
-import { distinctId, track } from "../../analytics";
+import { distinctId, onFeatureFlags, track } from "../../analytics";
 import { detectInAppBrowser, externalBrowserUrl } from "../../utils/inAppBrowser";
 import { canHandoff, handoffKind, handoffUrl } from "../../services/handoff";
 import { withoutHandoff } from "../../utils/handoffParam";
+import { inAppMode } from "../../utils/inAppMode";
 
 // After this long without Google's script the person is told why nothing is
 // there (blocker, network). The wait itself goes on: a slow script that turns
@@ -106,6 +107,11 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
         () => Boolean(inApp && externalBrowserUrl(handoffUrl(), inApp.os)),
         [inApp]
     );
+    // `open` leads with «Відкрити в Safari», `copy` with «Скопіювати
+    // посилання» and the ⋯ menu (utils/inAppMode); flags may load later
+    const [mode, setMode] = useState(() => (inApp ? inAppMode() : null));
+    useEffect(() => (inApp ? onFeatureFlags(() => setMode(inAppMode())) : undefined), [inApp]);
+    const copyMode = mode === "copy";
     const trackClick = (via, extra) => {
         if (!funnel) return;
         track("handoff_click", {
@@ -115,9 +121,25 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
             handoff_via: via,
             carried: carry,
             os: inApp?.os,
+            mode,
             ...extra,
         });
     };
+    // the funnel's step zero: the panel was on screen, in this mode
+    const shown = useRef(false);
+    useEffect(() => {
+        if (!funnel || shown.current) return;
+        shown.current = true;
+        track("handoff_panel_shown", {
+            handoff_id: funnel.id,
+            handoff_source: funnel.source,
+            handoff_kind: funnel.kind,
+            carried: carry,
+            os: inApp?.os,
+            mode,
+            can_open: canOpen,
+        });
+    }, [funnel, carry, inApp, mode, canOpen]);
     const [ready, setReady] = useState(() => Boolean(gsi()));
     const [slow, setSlow] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -248,12 +270,16 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
                         {inApp.app ? t("auth.inAppTitle", { app: inApp.app }) : t("auth.inAppTitleGeneric")}
                     </p>
                     <p className={style.inAppText}>{t(carry ? "auth.inAppText" : "auth.inAppTextFresh")}</p>
-                    {canOpen && (
+                    {canOpen && !copyMode && (
                         <button type="button" className={style.openBtn} onClick={openInBrowser}>
                             {t(inApp.os === "ios" ? "auth.openInSafari" : "auth.openInBrowser")}
                         </button>
                     )}
-                    <button type="button" className={style.copyBtn} onClick={copyLink}>
+                    <button
+                        type="button"
+                        className={copyMode ? style.openBtn : style.copyBtn}
+                        onClick={copyLink}
+                    >
                         {copied ? t("auth.linkCopied") : t("auth.copyLink")}
                     </button>
                     {manualLink && (
@@ -270,7 +296,9 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
                             />
                         </>
                     )}
-                    <p className={style.inAppManual}>{t(canOpen ? "auth.inAppManual" : "auth.inAppManualOnly")}</p>
+                    {copyMode
+                        ? <p className={style.inAppStep}>{t("auth.inAppCopyThen")}</p>
+                        : <p className={style.inAppManual}>{t(canOpen ? "auth.inAppManual" : "auth.inAppManualOnly")}</p>}
                 </div>
             )}
 

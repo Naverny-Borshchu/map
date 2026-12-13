@@ -107,6 +107,30 @@ export function distinctId() {
 }
 
 /**
+ * Значення feature flag з PostHog: true/false, або undefined, поки прапори не
+ * завантажились чи аналітики нема (тоді діє поведінка за замовчуванням).
+ */
+export function featureFlag(key) {
+  if (!ready) return undefined;
+  try {
+    return posthog.isFeatureEnabled?.(key);
+  } catch (e) {
+    return undefined;
+  }
+}
+
+/** Викликати cb, коли прапори (пере)завантажились. Повертає відписку. */
+export function onFeatureFlags(cb) {
+  if (!ready) return () => {};
+  try {
+    const off = posthog.onFeatureFlags?.(() => cb());
+    return typeof off === 'function' ? off : () => {};
+  } catch (e) {
+    return () => {};
+  }
+}
+
+/**
  * Людина перейшла з браузера всередині Threads/Instagram у Safari чи Chrome
  * (services/handoff): для PostHog це два різні браузери, тобто дві різні
  * людини, і воронка «клік → прибув → збережено» рвалася б на другому кроці.
