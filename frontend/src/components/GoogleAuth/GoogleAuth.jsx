@@ -2,17 +2,30 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FcGoogle } from "react-icons/fc";
 import style from "./GoogleAuth.module.css";
 import { useI18n } from "../../i18n";
-import { track } from "../../analytics";
+import { distinctId, onFeatureFlags, track } from "../../analytics";
 import { detectInAppBrowser, externalBrowserUrl } from "../../utils/inAppBrowser";
-import { canHandoff, handoffUrl } from "../../services/handoff";
+import { canHandoff, handoffKind, handoffUrl } from "../../services/handoff";
 import { withoutHandoff } from "../../utils/handoffParam";
+import { inAppMode } from "../../utils/inAppMode";
 
 // After this long without Google's script the person is told why nothing is
 // there (blocker, network). The wait itself goes on: a slow script that turns
 // up later still gets its button.
 const SLOW_MS = 8000;
+// How long the in-app panel waits for PostHog flags before logging its mode
+const FLAGS_WAIT_MS = 3000;
 
 const gsi = () => (typeof window !== "undefined" ? window.google?.accounts?.id : undefined);
+
+// one per panel: the click, the arrival and the save of one handover share it
+const newHandoffId = () => {
+    try {
+        const bytes = window.crypto.getRandomValues(new Uint8Array(9));
+        return Array.from(bytes, (b) => b.toString(36).padStart(2, "0")).join("").slice(0, 16);
+    } catch (e) {
+        return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    }
+};
 
 const copyText = async (text) => {
     try {
@@ -75,12 +88,76 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
     // A completed add flow or a rating of a borshch on the map (or a bowl of
     // one) travels with the link; everywhere else the panel says to start over.
     const carry = useMemo(() => Boolean(inApp) && canHandoff(), [inApp]);
+    // The funnel in PostHog (NAV-249): tap here → arrival in the real browser
+    // → the carried rating or borshch saved. The id and the app travel in
+    // the link (services/handoff `meta`), so the other browser can say which
+    // tap it came from.
+    const funnel = useMemo(() => (inApp ? {
+        id: newHandoffId(),
+        source: (inApp.app || "webview").toLowerCase(),
+        kind: handoffKind(),
+    } : null), [inApp]);
+    const linkFor = useCallback(
+        (via) => handoffUrl(undefined, {
+            meta: funnel ? { ...funnel, via, ph: distinctId() || undefined, at: Math.round(Date.now() / 1000) } : null,
+        }),
+        [funnel]
+    );
     // Somewhere (an iPad app with a desktop address, say) there is no way to
     // hand the page over by a link: no button that would do nothing.
     const canOpen = useMemo(
         () => Boolean(inApp && externalBrowserUrl(handoffUrl(), inApp.os)),
         [inApp]
     );
+    // `open` leads with «Відкрити в Safari», `copy` with «Скопіювати
+    // посилання» and the ⋯ menu (utils/inAppMode); flags may load later
+    const [mode, setMode] = useState(() => (inApp ? inAppMode() : null));
+    // Someone straight from Threads has no flags cached yet: until they
+    // arrive (or FLAGS_WAIT_MS pass, PostHog blocked) the mode is a guess,
+    // and the panel event would log `open` for a panel that turns to `copy`
+    const [flags, setFlags] = useState(null);
+    useEffect(() => {
+        if (!inApp) return undefined;
+        const off = onFeatureFlags(() => {
+            setMode(inAppMode());
+            setFlags((known) => known || "loaded");
+        });
+        const timer = setTimeout(() => setFlags((known) => known || "timeout"), FLAGS_WAIT_MS);
+        return () => {
+            off();
+            clearTimeout(timer);
+        };
+    }, [inApp]);
+    const copyMode = mode === "copy";
+    const trackClick = (via, extra) => {
+        if (!funnel) return;
+        track("handoff_click", {
+            handoff_id: funnel.id,
+            handoff_source: funnel.source,
+            handoff_kind: funnel.kind,
+            handoff_via: via,
+            carried: carry,
+            os: inApp?.os,
+            mode,
+            ...extra,
+        });
+    };
+    // the funnel's step zero: the panel was on screen, in this mode
+    const shown = useRef(false);
+    useEffect(() => {
+        if (!funnel || !flags || shown.current) return;
+        shown.current = true;
+        track("handoff_panel_shown", {
+            handoff_id: funnel.id,
+            handoff_source: funnel.source,
+            handoff_kind: funnel.kind,
+            carried: carry,
+            os: inApp?.os,
+            mode,
+            can_open: canOpen,
+            flags,
+        });
+    }, [funnel, flags, carry, inApp, mode, canOpen]);
     const [ready, setReady] = useState(() => Boolean(gsi()));
     const [slow, setSlow] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -105,13 +182,13 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
                 window.history.replaceState(window.history.state, "", `${u.pathname}${u.search}${u.hash}`);
             } catch (e) { /* the buttons below still carry them */ }
         };
-        put(handoffUrl());
+        put(linkFor("address"));
         return () => {
             const href = window.location.href;
             const clean = withoutHandoff(href);
             if (clean !== href) put(clean);
         };
-    }, [inApp, carry]);
+    }, [inApp, carry, linkFor]);
 
     // Google's script is loaded `async defer` in index.html: often not there
     // yet when this mounts. Touching `google` directly once threw and blanked
@@ -186,16 +263,18 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
     }, [ready, lang, inApp, t, handleCredential]);
 
     const openInBrowser = () => {
-        const href = handoffUrl();
+        const href = linkFor("open");
         const target = externalBrowserUrl(href, inApp?.os);
         track("auth_open_in_browser", { app: inApp?.app || "webview", os: inApp?.os, scheme: Boolean(target) });
+        trackClick("open", { scheme: Boolean(target) });
         if (target) window.location.href = target;
     };
 
     const copyLink = async () => {
-        const link = handoffUrl();
+        const link = linkFor("copy");
         const ok = await copyText(link);
         track("auth_copy_link", { app: inApp?.app || "webview", ok });
+        trackClick("copy", { ok });
         if (!mounted.current) return;
         setCopied(ok);
         setManualLink(ok ? "" : link);
@@ -209,12 +288,16 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
                         {inApp.app ? t("auth.inAppTitle", { app: inApp.app }) : t("auth.inAppTitleGeneric")}
                     </p>
                     <p className={style.inAppText}>{t(carry ? "auth.inAppText" : "auth.inAppTextFresh")}</p>
-                    {canOpen && (
+                    {canOpen && !copyMode && (
                         <button type="button" className={style.openBtn} onClick={openInBrowser}>
                             {t(inApp.os === "ios" ? "auth.openInSafari" : "auth.openInBrowser")}
                         </button>
                     )}
-                    <button type="button" className={style.copyBtn} onClick={copyLink}>
+                    <button
+                        type="button"
+                        className={copyMode ? style.openBtn : style.copyBtn}
+                        onClick={copyLink}
+                    >
                         {copied ? t("auth.linkCopied") : t("auth.copyLink")}
                     </button>
                     {manualLink && (
@@ -231,7 +314,9 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
                             />
                         </>
                     )}
-                    <p className={style.inAppManual}>{t(canOpen ? "auth.inAppManual" : "auth.inAppManualOnly")}</p>
+                    {copyMode
+                        ? <p className={style.inAppStep}>{t("auth.inAppCopyThen")}</p>
+                        : <p className={style.inAppManual}>{t(canOpen ? "auth.inAppManual" : "auth.inAppManualOnly")}</p>}
                 </div>
             )}
 

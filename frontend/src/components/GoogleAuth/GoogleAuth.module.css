@@ -119,6 +119,15 @@
     color: #4A3B36;
 }
 
+.inAppStep {
+    margin: 0;
+    font-family: var(--font-family-main);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: #1A1A1A;
+}
+
 .inAppManual {
     font-size: 13px;
     /* a fixed colour: the box stays light in the night theme too */

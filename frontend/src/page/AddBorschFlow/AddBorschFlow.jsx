@@ -18,6 +18,8 @@ import {
   writeSessionDraft,
 } from '../../components/QuestFlow/sessionDraft';
 import { useT } from '../../i18n';
+import { track } from '../../analytics';
+import { trackHandoffSaved } from '../../services/handoff';
 import { submitAddBorsch, uploadPendingPhotos, emptyProgress, STAGES } from './addBorschSubmit';
 import { getPriceChipsForCountry } from '../../utils/currency';
 import { WEIGHT_CHIPS } from '../../utils/borschFacts';
@@ -207,6 +209,8 @@ export const AddBorschFlow = () => {
       } catch (e) { /* private mode — the borsch is saved either way */ }
 
       window.dispatchEvent(new Event('borschDataUpdated'));
+      // came by a link from the app's browser: the funnel's last step (NAV-249)
+      trackHandoffSaved(DRAFT_KEY, track, { borsch_id: progress.current.borschId || null, updated });
       clearSessionDraft(DRAFT_KEY);
       setStatus({
         saving: false, sent: true, error: '', stage: '',

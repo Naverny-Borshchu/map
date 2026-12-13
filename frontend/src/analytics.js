@@ -96,6 +96,61 @@ export function trackPageview() {
   posthog.capture('$pageview');
 }
 
+/** Анонімний id цього браузера в PostHog, або null, поки аналітика не піднялась. */
+export function distinctId() {
+  if (!ready) return null;
+  try {
+    return posthog.get_distinct_id?.() || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Значення feature flag з PostHog: true/false, або undefined, поки прапори не
+ * завантажились чи аналітики нема (тоді діє поведінка за замовчуванням).
+ */
+export function featureFlag(key) {
+  if (!ready) return undefined;
+  try {
+    return posthog.isFeatureEnabled?.(key);
+  } catch (e) {
+    return undefined;
+  }
+}
+
+/** Викликати cb, коли прапори (пере)завантажились. Повертає відписку. */
+export function onFeatureFlags(cb) {
+  if (!ready) return () => {};
+  try {
+    const off = posthog.onFeatureFlags?.(() => cb());
+    return typeof off === 'function' ? off : () => {};
+  } catch (e) {
+    return () => {};
+  }
+}
+
+/**
+ * Людина перейшла з браузера всередині Threads/Instagram у Safari чи Chrome
+ * (services/handoff): для PostHog це два різні браузери, тобто дві різні
+ * людини, і воронка «клік → прибув → збережено» рвалася б на другому кроці.
+ * alias склеює їх в одну, але лише поки цей браузер анонімний: акаунт, у
+ * який тут уже увійшли, чужим id з посилання не перезаписується. Сам id
+ * приходить у посиланні, яке може написати будь-хто, тож гірше, ніж
+ * склеєна аналітика двох анонімів, з ним статися нічого не може.
+ */
+export function linkHandoffVisitor(id) {
+  if (!ready || !id) return false;
+  try {
+    if (posthog.get_property?.('$user_state') === 'identified') return false;
+    if (id === posthog.get_distinct_id?.()) return false;
+    posthog.alias(id);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 /**
  * Привʼязати події до акаунта. Викликати лише там, де вхід реально стався:
  * identify з випадковим id склеїть чужі сесії в одну людину.

@@ -2,18 +2,27 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { I18nProvider } from '../../i18n';
 import { GoogleAuth } from './GoogleAuth';
-import { track } from '../../analytics';
+import { featureFlag, onFeatureFlags, track } from '../../analytics';
 
-jest.mock('../../analytics', () => ({ track: jest.fn() }));
+jest.mock('../../analytics', () => ({
+  track: jest.fn(),
+  distinctId: () => '019b1a2c-7d4e-7f00-8a11-0123456789ab',
+  featureFlag: jest.fn(),
+  onFeatureFlags: jest.fn(),
+}));
 // jsdom lives on http://localhost and only https pages can be handed over;
 // the payload itself is the real one
 jest.mock('../../services/handoff', () => {
   const real = jest.requireActual('../../services/handoff');
-  return { ...real, handoffUrl: () => real.handoffUrl().replace('http://localhost', 'https://map.navernyborshchu.com') };
+  return { ...real, handoffUrl: (href, opts) => real.handoffUrl(href, opts).replace('http://localhost', 'https://map.navernyborshchu.com') };
 });
 
 const THREADS_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_6_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/23G83 Barcelona 456.0.0.32.61 (iPhone18,1; iOS 26_6_1; uk_UA; uk; scale=3.00; 1206x2622; IABMV/1; 1114829568)';
 const realUA = navigator.userAgent;
+const decodeHandoff = (link) => {
+  const b64 = new URL(link).searchParams.get('nb_handoff').replace(/-/g, '+').replace(/_/g, '/');
+  return JSON.parse(decodeURIComponent(escape(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)))));
+};
 const setUA = (ua) => Object.defineProperty(window.navigator, 'userAgent', { value: ua, configurable: true });
 
 // Google Identity Services, as much of it as the component touches
@@ -48,6 +57,11 @@ beforeEach(() => {
   sessionStorage.clear();
   localStorage.setItem('lang', 'uk');
   track.mockClear();
+  // like posthog-js: flags already loaded call back at once
+  onFeatureFlags.mockImplementation((cb) => {
+    cb();
+    return () => {};
+  });
   delete window.google;
   setUA(realUA);
 });
@@ -200,6 +214,51 @@ describe('inside Threads', () => {
     expect(assigned).toHaveLength(1);
     expect(assigned[0]).toMatch(/^x-safari-https:\/\/map\.navernyborshchu\.com\/borsch\/abc\/evaluations\?nb_handoff=[A-Za-z0-9_-]+$/);
     expect(track).toHaveBeenCalledWith('auth_open_in_browser', { app: 'Threads', os: 'ios', scheme: true });
+    // the first step of the funnel, and its id in the link for the next two
+    const click = track.mock.calls.find(([name]) => name === 'handoff_click')[1];
+    expect(click).toEqual({
+      handoff_id: expect.stringMatching(/^[a-z0-9]{6,40}$/),
+      handoff_source: 'threads',
+      handoff_kind: 'rate',
+      handoff_via: 'open',
+      carried: true,
+      os: 'ios',
+      mode: 'open',
+      scheme: true,
+    });
+    const sent = decodeHandoff(assigned[0].replace('x-safari-https://', 'https://'));
+    expect(sent.m).toEqual({
+      id: click.handoff_id,
+      source: 'threads',
+      kind: 'rate',
+      via: 'open',
+      ph: '019b1a2c-7d4e-7f00-8a11-0123456789ab',
+      at: expect.any(Number),
+    });
+    expect(Math.abs(sent.m.at - Date.now() / 1000)).toBeLessThan(60);
+  });
+
+  it('one panel, one id: the address, the button and the copied link share it', async () => {
+    installGoogle();
+    window.history.replaceState(null, '', '/borsch/abc/evaluations');
+    sessionStorage.setItem('nb:quest-draft:rate:abc', JSON.stringify({ version: 2, step: 9, values: { answers: { overall: 8 }, comment: '' } }));
+    const writeText = jest.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      const { unmount } = renderAuth();
+      const inAddress = decodeHandoff(window.location.href).m;
+      expect(inAddress).toMatchObject({ source: 'threads', kind: 'rate', via: 'address' });
+      await userEvent.click(screen.getByRole('button', { name: 'Скопіювати посилання' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalled());
+      const copied = decodeHandoff(writeText.mock.calls[0][0]).m;
+      expect(copied).toMatchObject({ id: inAddress.id, via: 'copy' });
+      expect(track).toHaveBeenCalledWith('handoff_click', expect.objectContaining({
+        handoff_id: inAddress.id, handoff_via: 'copy', carried: true, ok: true,
+      }));
+      unmount();
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
   });
 
   it('copies the link for the ⋯ menu route', async () => {
@@ -294,5 +353,96 @@ describe('inside Threads', () => {
       document.execCommand = execCommand;
       window.history.replaceState(null, '', '/');
     }
+  });
+});
+
+describe('copy first, the way back if «Відкрити в Safari» does nothing (NAV-249)', () => {
+  beforeEach(() => {
+    setUA(THREADS_IOS);
+    featureFlag.mockReset();
+  });
+  afterEach(() => window.history.replaceState(null, '', '/'));
+
+  it('by default leads with Safari, as shipped, and says so in the panel event', () => {
+    installGoogle();
+    renderAuth();
+    expect(screen.getByRole('button', { name: 'Відкрити в Safari' })).toBeInTheDocument();
+    expect(track).toHaveBeenCalledWith('handoff_panel_shown', expect.objectContaining({
+      handoff_source: 'threads', mode: 'open', can_open: true, carried: false,
+    }));
+  });
+
+  it('the PostHog flag hides the Safari button and makes copying the main action', async () => {
+    featureFlag.mockImplementation((key) => key === 'inapp-copy-first');
+    installGoogle();
+    const writeText = jest.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderAuth();
+    expect(screen.queryByRole('button', { name: /Відкрити в/ })).not.toBeInTheDocument();
+    const copy = screen.getByRole('button', { name: 'Скопіювати посилання' });
+    expect(copy).toHaveClass('openBtn');
+    expect(screen.getByText('Потім натисни ⋯ у кутку екрана й обери «Відкрити в браузері». Або встав посилання в Safari чи Chrome.')).toBeInTheDocument();
+    expect(screen.queryByText(/Не відкривається\?/)).not.toBeInTheDocument();
+    await userEvent.click(copy);
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(track).toHaveBeenCalledWith('handoff_click', expect.objectContaining({ handoff_via: 'copy', mode: 'copy' }));
+    expect(track).toHaveBeenCalledWith('handoff_panel_shown', expect.objectContaining({ mode: 'copy' }));
+  });
+
+  it('waits for flags that are still loading, so the panel event logs the mode people saw', () => {
+    jest.useFakeTimers();
+    try {
+      let loaded;
+      onFeatureFlags.mockImplementationOnce((cb) => {
+        loaded = cb;
+        return () => {};
+      });
+      installGoogle();
+      renderAuth();
+      expect(track).not.toHaveBeenCalledWith('handoff_panel_shown', expect.anything());
+      expect(screen.getByRole('button', { name: 'Відкрити в Safari' })).toBeInTheDocument();
+      featureFlag.mockImplementation((key) => key === 'inapp-copy-first');
+      act(() => loaded());
+      expect(screen.queryByRole('button', { name: /Відкрити в/ })).not.toBeInTheDocument();
+      expect(track).toHaveBeenCalledWith('handoff_panel_shown', expect.objectContaining({ mode: 'copy', flags: 'loaded' }));
+      expect(track.mock.calls.filter(([e]) => e === 'handoff_panel_shown')).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('logs the panel anyway when flags never come (PostHog blocked)', () => {
+    jest.useFakeTimers();
+    try {
+      onFeatureFlags.mockImplementationOnce(() => () => {});
+      installGoogle();
+      renderAuth();
+      expect(track).not.toHaveBeenCalledWith('handoff_panel_shown', expect.anything());
+      act(() => jest.advanceTimersByTime(3000));
+      expect(track).toHaveBeenCalledWith('handoff_panel_shown', expect.objectContaining({ mode: 'open', flags: 'timeout' }));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('?nb_inapp= picks either one for this tab, whatever the flag says', () => {
+    featureFlag.mockImplementation(() => true);
+    installGoogle();
+    window.history.replaceState(null, '', '/login?nb_inapp=open');
+    const { unmount } = renderAuth();
+    expect(screen.getByRole('button', { name: 'Відкрити в Safari' })).toBeInTheDocument();
+    unmount();
+    // the tab remembers it without the parameter
+    window.history.replaceState(null, '', '/login');
+    renderAuth();
+    expect(screen.getByRole('button', { name: 'Відкрити в Safari' })).toBeInTheDocument();
+  });
+
+  it('?nb_inapp=copy turns it on with no flag at all', () => {
+    installGoogle();
+    window.history.replaceState(null, '', '/login?nb_inapp=copy');
+    renderAuth();
+    expect(screen.queryByRole('button', { name: /Відкрити в/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Скопіювати посилання' })).toHaveClass('openBtn');
   });
 });
