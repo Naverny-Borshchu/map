@@ -1,4 +1,6 @@
-import { applyHandoff, canHandoff, collectHandoff, handoffUrl, HANDOFF_PARAM, MAX_URL } from './handoff';
+import {
+  applyHandoff, canHandoff, collectHandoff, handoffAge, handoffKind, handoffUrl, HANDOFF_PARAM, MAX_URL, sanitizeMeta, trackHandoffSaved,
+} from './handoff';
 import { createDraft, getDraft, listDrafts } from './bowlDrafts';
 import { ratingSteps, restoreAnswers } from '../components/QuestFlow/answers';
 
@@ -411,5 +413,78 @@ describe('a bowl', () => {
     })}`);
     expect(applyHandoff()).toEqual({ drafts: 0, bowl: false });
     expect(getDraft('bowl_x5_ffffff')).toBeNull();
+  });
+});
+
+describe('the funnel: who handed the page over (NAV-249)', () => {
+  const META = { id: 'k3j9x0aa12bc', source: 'threads', kind: 'rate', via: 'open', ph: '019b1a2c-7d4e-7f00-8a11-0123456789ab', at: 1797000000 };
+
+  it('travels with the draft, comes back from applyHandoff and stays in the draft until the save', () => {
+    go(`/borsch/${B1}/evaluations`);
+    sessionStorage.setItem(rateKey(B1), JSON.stringify(saved()));
+    const link = handoffUrl(undefined, { meta: META });
+    expect(decode(link).m).toEqual(META);
+
+    otherBrowser(link);
+    expect(applyHandoff()).toEqual({ drafts: 1, bowl: false, meta: META });
+    expect(stored(rateKey(B1)).handoffMeta).toEqual(META);
+
+    const track = jest.fn();
+    expect(trackHandoffSaved(rateKey(B1), track, { borsch_id: B1 })).toBe(true);
+    expect(track).toHaveBeenCalledWith('handoff_saved', {
+      handoff_id: META.id, handoff_source: 'threads', handoff_kind: 'rate', handoff_via: 'open', borsch_id: B1,
+    });
+  });
+
+  it('a draft that did not come by such a link sends nothing on save', () => {
+    sessionStorage.setItem(rateKey(B1), JSON.stringify(saved()));
+    const track = jest.fn();
+    expect(trackHandoffSaved(rateKey(B1), track)).toBe(false);
+    expect(trackHandoffSaved(rateKey(B2), track)).toBe(false);
+    expect(track).not.toHaveBeenCalled();
+  });
+
+  it('an old link without it works as before', () => {
+    go(`/borsch/${B1}/evaluations`);
+    sessionStorage.setItem(rateKey(B1), JSON.stringify(saved()));
+    otherBrowser(handoffUrl());
+    expect(applyHandoff()).toEqual({ drafts: 1, bowl: false });
+    expect(stored(rateKey(B1))).not.toHaveProperty('handoffMeta');
+  });
+
+  it('a page with nothing to carry keeps its plain address, meta or not', () => {
+    go('/borsch/x/evaluations?utm_source=threads');
+    expect(handoffUrl(undefined, { meta: META })).toBe('http://localhost/borsch/x/evaluations?utm_source=threads');
+  });
+
+  it('arrives with the meta even when this browser keeps its own newer draft', () => {
+    go(`/borsch/${B1}/evaluations`);
+    sessionStorage.setItem(rateKey(B1), JSON.stringify(saved()));
+    const link = handoffUrl(undefined, { meta: META });
+    otherBrowser(link);
+    sessionStorage.setItem(rateKey(B1), JSON.stringify(saved({ step: 2 })));
+    expect(applyHandoff()).toEqual({ drafts: 0, bowl: false, meta: META });
+  });
+
+  it('is rebuilt from known values: anything else is dropped or falls back', () => {
+    expect(sanitizeMeta(null)).toBeNull();
+    expect(sanitizeMeta({ id: 'short' })).toBeNull();
+    expect(sanitizeMeta({ id: '<script>alert(1)</script>' })).toBeNull();
+    expect(sanitizeMeta({
+      id: 'abcdef123456', source: 'evil', kind: 'drop table', via: 'x', ph: 'a b', at: '1797000000', extra: 1,
+    })).toEqual({ id: 'abcdef123456', source: 'webview', kind: 'none', via: 'address' });
+    // a broken meta costs only the meta, never the draft
+    go(`/borsch/${B1}/evaluations?${HANDOFF_PARAM}=${b64({ v: 2, draft: { answers: { overall: 7 } }, m: { id: 1 } })}`);
+    expect(applyHandoff()).toEqual({ drafts: 1, bowl: false });
+  });
+
+  it('knows the kind of a page and the age of a link', () => {
+    expect(handoffKind(`/borsch/${B1}/evaluations`)).toBe('rate');
+    expect(handoffKind('/bowl/bowl_abc/rate')).toBe('bowl');
+    expect(handoffKind('/add-borsch/select-place/new')).toBe('add');
+    expect(handoffKind('/login')).toBe('none');
+    expect(handoffAge({ at: 1000 }, 1600 * 1000)).toBe(600);
+    expect(handoffAge({}, 1600 * 1000)).toBeNull();
+    expect(handoffAge(null)).toBeNull();
   });
 });
