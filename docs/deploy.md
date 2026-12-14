@@ -64,12 +64,13 @@ ln -sfn /var/www/nb-map/releases/<старіший> /var/www/nb-map/current
 
 ## Бекенд: чекаут, який оновлює себе
 
-> **Стан на 08.12.2026.** Прод API досі крутиться з чекауту приватного
-> `Naverny-Borshchu/backend` (його власний CI і вебхук), а `backend.yml` тут
-> вимкнений з вересня. Код `backend/` уже зведений з ним в одне ціле; поки
-> перехід не завершено, зміни бекенду мають потрапляти в обидва місця.
-> Перехід: прод-чекаут на `backend/` цього репозиторію, увімкнути
-> `backend.yml`, архівувати `Naverny-Borshchu/backend`.
+> **З 08.12.2026** прод API працює з цього репозиторію: чекаут
+> `/home/admin/projects/nb-map-prod`, юніт `naverny-borschu-api.service`
+> (`WorkingDirectory=…/backend`), вебхук — копія `deploy/backend-webhook.js`
+> з `REPO_DIR=…/backend`. `backend/media` і `backend/pending_photos` у чекауті —
+> симлінки на каталоги, які віддає nginx. Приватний `Naverny-Borshchu/backend`
+> заархівовано. Дрейф (чекаут ≠ `origin/main` у `backend/`, gunicorn старший за
+> код) перевіряє `check-backend-drift.sh` кожні 6 год.
 
 `.github/workflows/backend.yml` ганяє `pytest` (SQLite і PostgreSQL 16) і на `main` б'є в
 `https://api.navernyborshchu.com/deploy-webhook`, підписавши payload HMAC.

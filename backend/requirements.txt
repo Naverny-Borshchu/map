@@ -14,3 +14,4 @@ pillow>=11.3              # Робота з зображеннями (фото �
 pytest-django>=4.12       # Тестування Django проєкту
 requests>=2.31.0
 whitenoise>=6.12.0,<7
+gunicorn>=25.1,<26        # WSGI-сервер проду (deploy/gunicorn.conf.py, юніт naverny-borschu-api)
