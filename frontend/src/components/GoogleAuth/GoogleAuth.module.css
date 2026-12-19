@@ -135,6 +135,14 @@
 }
 
 .openBtn {
+    /* a <button>, or the <a> Instagram needs (utils/inAppBrowser) */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 0 16px;
+    text-align: center;
+    text-decoration: none;
     min-height: 48px;
     border: 0;
     border-radius: var(--radius-pill);
