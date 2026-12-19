@@ -24,6 +24,30 @@ const decodeHandoff = (link) => {
   return JSON.parse(decodeURIComponent(escape(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)))));
 };
 const setUA = (ua) => Object.defineProperty(window.navigator, 'userAgent', { value: ua, configurable: true });
+const INSTAGRAM_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_4_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/23E254 Instagram 424.1.0.31.54 (iPhone18,4; iOS 26_4_1; en_GB; en-GB; scale=3.00; 1260x2736; IABMV/1; 933996394) NW/3 Safari/604.1';
+const FACEBOOK_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/480.0.0.40.108;FBBV/123;FBDV/iPhone15,2;FBMD/iPhone;FBSN/iOS;FBSV/18.5;FBSS/3;FBLC/uk_UA;FBOP/5]';
+// Every address the page navigates itself to, while `run` runs
+const catchNavigations = async (run) => {
+  const assigned = [];
+  const realLocation = window.location;
+  delete window.location;
+  window.location = { ...realLocation, href: realLocation.href, pathname: realLocation.pathname };
+  Object.defineProperty(window.location, 'href', {
+    get: () => realLocation.href,
+    set: (v) => assigned.push(v),
+    configurable: true,
+  });
+  try {
+    await run();
+  } finally {
+    window.location = realLocation;
+  }
+  return assigned;
+};
+const withRating = () => {
+  window.history.replaceState(null, '', '/borsch/abc/evaluations');
+  sessionStorage.setItem('nb:quest-draft:rate:abc', JSON.stringify({ version: 2, step: 9, values: { answers: { overall: 8 }, comment: '' } }));
+};
 
 // Google Identity Services, as much of it as the component touches
 let gis;
@@ -192,50 +216,50 @@ describe('inside Threads', () => {
     expect(open.compareDocumentPosition(google) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('opens Safari with the answers in the link', async () => {
+  it('opens Safari as a new window, the one way Threads lets it out, with the answers in the link', async () => {
     installGoogle();
-    window.history.replaceState(null, '', '/borsch/abc/evaluations');
-    sessionStorage.setItem('nb:quest-draft:rate:abc', JSON.stringify({ version: 2, step: 9, values: { answers: { overall: 8 }, comment: '' } }));
-    const assigned = [];
-    const realLocation = window.location;
-    delete window.location;
-    window.location = { ...realLocation, href: realLocation.href, pathname: realLocation.pathname };
-    Object.defineProperty(window.location, 'href', {
-      get: () => realLocation.href,
-      set: (v) => assigned.push(v),
-      configurable: true,
-    });
+    withRating();
+    const open = jest.spyOn(window, 'open').mockImplementation(() => null);
     try {
-      renderAuth();
-      await userEvent.click(screen.getByRole('button', { name: 'Відкрити в Safari' }));
+      const assigned = await catchNavigations(async () => {
+        renderAuth();
+        await userEvent.click(screen.getByRole('button', { name: 'Відкрити в Safari' }));
+      });
+      // a page navigation to x-safari-https is what Threads dropped, 18 taps out of 18
+      expect(assigned).toHaveLength(0);
+      expect(open).toHaveBeenCalledTimes(1);
+      const [target, name] = open.mock.calls[0];
+      expect(name).toBe('_blank');
+      expect(target).toMatch(/^x-safari-https:\/\/map\.navernyborshchu\.com\/borsch\/abc\/evaluations\?nb_handoff=[A-Za-z0-9_-]+$/);
+      expect(track).toHaveBeenCalledWith('auth_open_in_browser', { app: 'Threads', os: 'ios', scheme: true, method: 'window' });
+      // the first step of the funnel, and its id in the link for the next two
+      const click = track.mock.calls.find(([event]) => event === 'handoff_click')[1];
+      expect(click).toEqual({
+        handoff_id: expect.stringMatching(/^[a-z0-9]{6,40}$/),
+        handoff_source: 'threads',
+        handoff_kind: 'rate',
+        handoff_via: 'open',
+        carried: true,
+        os: 'ios',
+        mode: 'open',
+        scheme: true,
+        method: 'window',
+      });
+      const sent = decodeHandoff(target.replace('x-safari-https://', 'https://'));
+      expect(sent.draft.answers).toEqual({ overall: 8 });
+      expect(sent.m).toEqual({
+        id: click.handoff_id,
+        source: 'threads',
+        kind: 'rate',
+        via: 'open',
+        ph: '019b1a2c-7d4e-7f00-8a11-0123456789ab',
+        at: expect.any(Number),
+      });
+      expect(Math.abs(sent.m.at - Date.now() / 1000)).toBeLessThan(60);
     } finally {
-      window.location = realLocation;
+      open.mockRestore();
+      window.history.replaceState(null, '', '/');
     }
-    expect(assigned).toHaveLength(1);
-    expect(assigned[0]).toMatch(/^x-safari-https:\/\/map\.navernyborshchu\.com\/borsch\/abc\/evaluations\?nb_handoff=[A-Za-z0-9_-]+$/);
-    expect(track).toHaveBeenCalledWith('auth_open_in_browser', { app: 'Threads', os: 'ios', scheme: true });
-    // the first step of the funnel, and its id in the link for the next two
-    const click = track.mock.calls.find(([name]) => name === 'handoff_click')[1];
-    expect(click).toEqual({
-      handoff_id: expect.stringMatching(/^[a-z0-9]{6,40}$/),
-      handoff_source: 'threads',
-      handoff_kind: 'rate',
-      handoff_via: 'open',
-      carried: true,
-      os: 'ios',
-      mode: 'open',
-      scheme: true,
-    });
-    const sent = decodeHandoff(assigned[0].replace('x-safari-https://', 'https://'));
-    expect(sent.m).toEqual({
-      id: click.handoff_id,
-      source: 'threads',
-      kind: 'rate',
-      via: 'open',
-      ph: '019b1a2c-7d4e-7f00-8a11-0123456789ab',
-      at: expect.any(Number),
-    });
-    expect(Math.abs(sent.m.at - Date.now() / 1000)).toBeLessThan(60);
   });
 
   it('one panel, one id: the address, the button and the copied link share it', async () => {
@@ -444,5 +468,201 @@ describe('copy first, the way back if «Відкрити в Safari» does nothin
     renderAuth();
     expect(screen.queryByRole('button', { name: /Відкрити в/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Скопіювати посилання' })).toHaveClass('openBtn');
+  });
+});
+
+describe('«Відкрити в Safari» that did not open: the copy route comes by itself (NAV-249)', () => {
+  let open;
+  const results = () => track.mock.calls.filter(([e]) => e === 'handoff_open_result').map(([, p]) => p);
+  beforeEach(() => {
+    setUA(THREADS_IOS);
+    featureFlag.mockReset();
+    open = jest.spyOn(window, 'open').mockImplementation(() => null);
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    open.mockRestore();
+    jest.useRealTimers();
+    window.history.replaceState(null, '', '/');
+  });
+  const tap = (name = 'Відкрити в Safari') => act(() => { screen.getByRole('button', { name }).click(); });
+
+  it('still on the page 2.5 s after the tap: no Safari button any more, copying leads, with what to do', () => {
+    installGoogle();
+    withRating();
+    renderAuth();
+    tap();
+    act(() => jest.advanceTimersByTime(2000));
+    // not yet: leaving for Safari can take a moment
+    expect(screen.getByRole('button', { name: 'Відкрити в Safari' })).toBeInTheDocument();
+    act(() => jest.advanceTimersByTime(500));
+    expect(screen.queryByRole('button', { name: /Відкрити в/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Не відкрилось? Скопіюй посилання.');
+    expect(screen.getByRole('button', { name: 'Скопіювати посилання' })).toHaveClass('openBtn');
+    expect(screen.getByText('Потім натисни ⋯ у кутку екрана й обери «Відкрити в браузері». Або встав посилання в Safari чи Chrome.')).toBeInTheDocument();
+    const click = track.mock.calls.find(([e]) => e === 'handoff_click')[1];
+    expect(results()).toEqual([{
+      handoff_id: click.handoff_id,
+      handoff_source: 'threads',
+      handoff_kind: 'rate',
+      os: 'ios',
+      method: 'window',
+      result: 'stayed',
+      signal: null,
+      waited_ms: 2500,
+    }]);
+  });
+
+  it('a copy after that says it came after the Safari tap', async () => {
+    installGoogle();
+    const writeText = jest.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderAuth();
+    tap();
+    act(() => jest.advanceTimersByTime(2500));
+    await act(async () => { screen.getByRole('button', { name: 'Скопіювати посилання' }).click(); });
+    expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/map\.navernyborshchu\.com\//));
+    expect(track).toHaveBeenCalledWith('handoff_click', expect.objectContaining({ handoff_via: 'copy', open_tried: true }));
+  });
+
+  it('five taps in a row: one watch from the first, the copy route 2.5 s after it', () => {
+    installGoogle();
+    renderAuth();
+    tap();
+    act(() => jest.advanceTimersByTime(1000));
+    tap(); tap(); tap(); tap();
+    expect(open).toHaveBeenCalledTimes(5);
+    act(() => jest.advanceTimersByTime(1500));
+    expect(screen.queryByRole('button', { name: /Відкрити в/ })).not.toBeInTheDocument();
+    expect(results()).toHaveLength(1);
+    expect(track.mock.calls.filter(([e]) => e === 'handoff_click')).toHaveLength(5);
+  });
+
+  it('the page went to the background: logged as left', () => {
+    installGoogle();
+    renderAuth();
+    tap();
+    const state = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    state.mockRestore();
+    act(() => jest.advanceTimersByTime(2500));
+    expect(results()).toEqual([expect.objectContaining({ method: 'window', result: 'left', signal: 'hidden' })]);
+  });
+
+  it('the app switch blurred the window: logged as left', () => {
+    installGoogle();
+    renderAuth();
+    tap();
+    act(() => { window.dispatchEvent(new Event('blur')); });
+    // then the page goes too: the first sign is the one logged
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    act(() => jest.advanceTimersByTime(2500));
+    expect(results()).toEqual([expect.objectContaining({ result: 'left', signal: 'blur' })]);
+  });
+
+  it('the page was put away (pagehide): logged as left', () => {
+    installGoogle();
+    renderAuth();
+    tap();
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    act(() => jest.advanceTimersByTime(2500));
+    expect(results()).toEqual([expect.objectContaining({ result: 'left', signal: 'pagehide' })]);
+  });
+
+  it('listens only while it waits: nothing stays attached to the window after', () => {
+    const add = jest.spyOn(window, 'addEventListener');
+    const remove = jest.spyOn(window, 'removeEventListener');
+    try {
+      installGoogle();
+      renderAuth();
+      tap();
+      act(() => jest.advanceTimersByTime(2500));
+      ['pagehide', 'blur'].forEach((type) => {
+        const added = add.mock.calls.filter(([t]) => t === type).map(([, fn]) => fn);
+        const removed = remove.mock.calls.filter(([t]) => t === type).map(([, fn]) => fn);
+        expect(added.length).toBeGreaterThan(0);
+        added.forEach((fn) => expect(removed).toContain(fn));
+      });
+    } finally {
+      add.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
+  it('a timer that ran only once the app came back (Safari was up in between): logged as left', () => {
+    installGoogle();
+    renderAuth();
+    tap();
+    // iOS holds the timers of an app in the background: the clock moves on, the timer waits
+    jest.setSystemTime(Date.now() + 60000);
+    act(() => jest.advanceTimersByTime(2500));
+    expect(results()).toEqual([expect.objectContaining({ result: 'left', signal: 'late', waited_ms: 62500 })]);
+    // whoever comes back to this page is shown the copy route all the same
+    expect(screen.queryByRole('button', { name: /Відкрити в/ })).not.toBeInTheDocument();
+  });
+
+  it('a panel that is gone before the wait is over logs nothing and leaves nothing behind', () => {
+    installGoogle();
+    const { unmount } = renderAuth();
+    tap();
+    unmount();
+    act(() => jest.advanceTimersByTime(5000));
+    expect(results()).toHaveLength(0);
+  });
+
+  it('Instagram on iOS: a real link to its own extbrowser, with the answers as of the tap', () => {
+    setUA(INSTAGRAM_IOS);
+    installGoogle();
+    withRating();
+    renderAuth();
+    expect(screen.getByText('У браузері Instagram Google не дає увійти')).toBeInTheDocument();
+    const link = screen.getByRole('link', { name: 'Відкрити в браузері' });
+    expect(link).toHaveClass('openBtn');
+    expect(link.getAttribute('href')).toMatch(/^instagram:\/\/extbrowser\/\?url=https%3A%2F%2Fmap\.navernyborshchu\.com%2Fborsch%2Fabc%2Fevaluations%3Fnb_handoff%3D/);
+    // what the link is followed to, after the page's own handler ran (jsdom does not navigate)
+    let followed = null;
+    const follow = (e) => {
+      followed = e.target.closest('a')?.getAttribute('href');
+      e.preventDefault();
+    };
+    document.addEventListener('click', follow);
+    try {
+      act(() => { link.click(); });
+    } finally {
+      document.removeEventListener('click', follow);
+    }
+    expect(open).not.toHaveBeenCalled();
+    const exit = new URL(followed);
+    expect(`${exit.protocol}//${exit.host}${exit.pathname}`).toBe('instagram://extbrowser/');
+    const sent = decodeHandoff(exit.searchParams.get('url'));
+    expect(sent.draft.answers).toEqual({ overall: 8 });
+    expect(sent.m).toMatchObject({ source: 'instagram', kind: 'rate', via: 'open' });
+    expect(track).toHaveBeenCalledWith('handoff_click', expect.objectContaining({ handoff_source: 'instagram', method: 'link' }));
+    act(() => jest.advanceTimersByTime(2500));
+    expect(results()).toEqual([expect.objectContaining({ handoff_source: 'instagram', method: 'link', result: 'stayed' })]);
+    expect(screen.queryByRole('link', { name: 'Відкрити в браузері' })).not.toBeInTheDocument();
+  });
+
+  it('other apps keep their page navigation (Facebook on iOS), and get the copy route too', async () => {
+    setUA(FACEBOOK_IOS);
+    installGoogle();
+    const assigned = await catchNavigations(async () => {
+      renderAuth();
+      tap();
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(assigned).toEqual([expect.stringMatching(/^x-safari-https:\/\/map\.navernyborshchu\.com\//)]);
+    act(() => jest.advanceTimersByTime(2500));
+    expect(results()).toEqual([expect.objectContaining({ handoff_source: 'facebook', method: 'location', result: 'stayed' })]);
+  });
+
+  it('English, too', () => {
+    localStorage.setItem('lang', 'en');
+    installGoogle();
+    renderAuth();
+    tap('Open in Safari');
+    act(() => jest.advanceTimersByTime(2500));
+    expect(screen.getByRole('alert')).toHaveTextContent('Did not open? Copy the link.');
+    expect(screen.getByRole('button', { name: 'Copy link' })).toHaveClass('openBtn');
   });
 });

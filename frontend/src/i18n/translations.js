@@ -244,6 +244,7 @@ export const translations = {
     'auth.inAppManualOnly': 'Натисни ⋯ у кутку екрана й обери «Відкрити в браузері».',
     'auth.copyFailed': 'Не вийшло скопіювати. Виділи посилання нижче й скопіюй його.',
     'auth.inAppCopyThen': 'Потім натисни ⋯ у кутку екрана й обери «Відкрити в браузері». Або встав посилання в Safari чи Chrome.',
+    'auth.openStuck': 'Не відкрилось? Скопіюй посилання.',
     'auth.linkLabel': 'Посилання на цю сторінку',
 
     // --- profile / settings
@@ -1438,6 +1439,7 @@ export const translations = {
     'auth.inAppManualOnly': 'Tap ⋯ in the corner and choose "Open in browser".',
     'auth.copyFailed': 'Could not copy. Select the link below and copy it.',
     'auth.inAppCopyThen': 'Then tap ⋯ in the corner and choose "Open in browser". Or paste the link into Safari or Chrome.',
+    'auth.openStuck': 'Did not open? Copy the link.',
     'auth.linkLabel': 'Link to this page',
 
     'profile.title': 'My profile',
