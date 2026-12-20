@@ -50,9 +50,10 @@ export const detectInAppBrowser = (ua = (typeof navigator !== 'undefined' && nav
  * A link that leaves the app for the system browser, or null where there is
  * no such thing (the page then explains the ⋯ menu instead).
  *
- * iOS: `x-safari-https://` is handed to Safari by iOS 17+ from inside Threads
- * and Instagram. Android: an intent with the default VIEW action opens the
- * default browser; `S.browser_fallback_url` keeps the same page if it cannot.
+ * iOS: `x-safari-https://` is handed to Safari by iOS 17+, from the apps that
+ * let it out at all, each in its own way (browserExit). Android: an intent
+ * with the default VIEW action opens the default browser;
+ * `S.browser_fallback_url` keeps the same page if it cannot.
  */
 export const externalBrowserUrl = (href, os) => {
   let url;
@@ -69,4 +70,36 @@ export const externalBrowserUrl = (href, os) => {
       + `S.browser_fallback_url=${encodeURIComponent(href)};end`;
   }
   return null;
+};
+
+/**
+ * How the «Відкрити в Safari» tap leaves this particular app: `{ url, method }`,
+ * or null where nothing can (externalBrowserUrl).
+ *
+ *  - `window`: `window.open(url, '_blank')` from the tap. Threads on iOS drops
+ *    `x-safari-https://` as a page navigation and hands it to iOS only when it
+ *    comes as a new window. Seen on the map: on 07–13.12.2026 four people
+ *    tapped the button 18 times in Threads on iOS and not one reached Safari;
+ *    the button then did `location.href = x-safari-https://…`. The new-window
+ *    way is the one the in-app browser test matrix found working in Threads
+ *    on a real iPhone (github.com/shalanah/inapp-debugger, «only via
+ *    window.open», 7.03.2026).
+ *  - `link`: a real link the person taps (an `<a href>`, not a navigation made
+ *    by script). Instagram on iOS no longer lets `x-safari-https://` out in any
+ *    form; its own `instagram://extbrowser/?url=` opens the page in the
+ *    phone's browser (same matrix, 10.09.2026, tested as a link).
+ *  - `location`: `location.href = url`, what every other app has had since #97.
+ *
+ * None of these schemes is documented, and an app may stop honouring one with
+ * an update. So the panel never relies on the tap alone: if the person is
+ * still looking at it a moment later, it leads with «Скопіювати посилання».
+ */
+export const browserExit = (href, inApp) => {
+  const url = externalBrowserUrl(href, inApp?.os);
+  if (!url) return null;
+  if (inApp.os === 'ios' && inApp.app === 'Threads') return { url, method: 'window' };
+  if (inApp.os === 'ios' && inApp.app === 'Instagram') {
+    return { url: `instagram://extbrowser/?url=${encodeURIComponent(href)}`, method: 'link' };
+  }
+  return { url, method: 'location' };
 };

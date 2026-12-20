@@ -3,7 +3,7 @@ import { FcGoogle } from "react-icons/fc";
 import style from "./GoogleAuth.module.css";
 import { useI18n } from "../../i18n";
 import { distinctId, onFeatureFlags, track } from "../../analytics";
-import { detectInAppBrowser, externalBrowserUrl } from "../../utils/inAppBrowser";
+import { browserExit, detectInAppBrowser } from "../../utils/inAppBrowser";
 import { canHandoff, handoffKind, handoffUrl } from "../../services/handoff";
 import { withoutHandoff } from "../../utils/handoffParam";
 import { inAppMode } from "../../utils/inAppMode";
@@ -14,6 +14,13 @@ import { inAppMode } from "../../utils/inAppMode";
 const SLOW_MS = 8000;
 // How long the in-app panel waits for PostHog flags before logging its mode
 const FLAGS_WAIT_MS = 3000;
+// After a tap on «Відкрити в Safari»: someone still on this page this long
+// after it is shown the copy route. Leaving for Safari takes well under a
+// second; the person from Kraków (13.12.2026) took 4 s by copy and paste.
+const EXIT_WAIT_MS = 2500;
+// A timer this late has been held while the app was in the background:
+// another app (Safari) came up in between
+const EXIT_LATE_MS = 1500;
 
 const gsi = () => (typeof window !== "undefined" ? window.google?.accounts?.id : undefined);
 
@@ -105,10 +112,12 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
     );
     // Somewhere (an iPad app with a desktop address, say) there is no way to
     // hand the page over by a link: no button that would do nothing.
-    const canOpen = useMemo(
-        () => Boolean(inApp && externalBrowserUrl(handoffUrl(), inApp.os)),
+    // Each app lets a different kind of tap out (utils/inAppBrowser).
+    const exitMethod = useMemo(
+        () => (inApp ? browserExit(handoffUrl(), inApp)?.method || null : null),
         [inApp]
     );
+    const canOpen = Boolean(exitMethod);
     // `open` leads with «Відкрити в Safari», `copy` with «Скопіювати
     // посилання» and the ⋯ menu (utils/inAppMode); flags may load later
     const [mode, setMode] = useState(() => (inApp ? inAppMode() : null));
@@ -128,7 +137,12 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
             clearTimeout(timer);
         };
     }, [inApp]);
-    const copyMode = mode === "copy";
+    // The tap on «Відкрити в Safari» was made and this page is still in front
+    // of the person: whatever the app did with it, the copy route is next
+    const [openTried, setOpenTried] = useState(false);
+    const exitWatch = useRef(null);
+    useEffect(() => () => exitWatch.current?.(), []);
+    const copyMode = mode === "copy" || openTried;
     const trackClick = (via, extra) => {
         if (!funnel) return;
         track("handoff_click", {
@@ -262,19 +276,83 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
         });
     }, [ready, lang, inApp, t, handleCredential]);
 
-    const openInBrowser = () => {
+    // Did the tap leave the app? iOS never says (a custom scheme reports
+    // nothing back), so: the page hidden, the window blurred by the app
+    // switch, or a timer that only ran once the app came back. `signal` says
+    // which one was seen first: `blur` alone is the weakest (a tap into
+    // Google's frame blurs the window too), so the funnel can leave it out.
+    // Either way the panel then leads with copying, because a person
+    // looking at it again did not get what they came for.
+    // One watch for the first tap: tapping again and again (five times, on
+    // 13.12) does not push the copy route further away.
+    const watchExit = (method) => {
+        if (exitWatch.current) return;
+        const started = Date.now();
+        let signal = null;
+        const saw = (what) => { signal = signal || what; };
+        const pagehide = () => saw("pagehide");
+        const blur = () => saw("blur");
+        const hidden = () => { if (document.visibilityState === "hidden") saw("hidden"); };
+        window.addEventListener("pagehide", pagehide);
+        window.addEventListener("blur", blur);
+        document.addEventListener("visibilitychange", hidden);
+        const stop = () => {
+            clearTimeout(timer);
+            window.removeEventListener("pagehide", pagehide);
+            window.removeEventListener("blur", blur);
+            document.removeEventListener("visibilitychange", hidden);
+            exitWatch.current = null;
+        };
+        const timer = setTimeout(() => {
+            stop();
+            const waited = Date.now() - started;
+            if (document.visibilityState === "hidden") saw("hidden");
+            if (waited > EXIT_WAIT_MS + EXIT_LATE_MS) saw("late");
+            if (funnel) {
+                track("handoff_open_result", {
+                    handoff_id: funnel.id,
+                    handoff_source: funnel.source,
+                    handoff_kind: funnel.kind,
+                    os: inApp?.os,
+                    method,
+                    result: signal ? "left" : "stayed",
+                    signal,
+                    waited_ms: waited,
+                });
+            }
+            if (mounted.current) setOpenTried(true);
+        }, EXIT_WAIT_MS);
+        exitWatch.current = stop;
+    };
+
+    // Everything here runs inside the tap: the apps let a scheme out only
+    // with the person's gesture behind it
+    const openInBrowser = (event) => {
         const href = linkFor("open");
-        const target = externalBrowserUrl(href, inApp?.os);
-        track("auth_open_in_browser", { app: inApp?.app || "webview", os: inApp?.os, scheme: Boolean(target) });
-        trackClick("open", { scheme: Boolean(target) });
-        if (target) window.location.href = target;
+        const exit = browserExit(href, inApp);
+        track("auth_open_in_browser", { app: inApp?.app || "webview", os: inApp?.os, scheme: Boolean(exit), method: exit?.method });
+        trackClick("open", { scheme: Boolean(exit), method: exit?.method });
+        if (!exit) {
+            event.preventDefault();
+            return;
+        }
+        if (exit.method === "link") {
+            // the link itself is followed after this handler, to the fresh
+            // address (the answers and the funnel's time as of this tap)
+            event.currentTarget.setAttribute("href", exit.url);
+        } else {
+            event.preventDefault();
+            if (exit.method === "window") window.open(exit.url, "_blank");
+            else window.location.href = exit.url;
+        }
+        watchExit(exit.method);
     };
 
     const copyLink = async () => {
         const link = linkFor("copy");
         const ok = await copyText(link);
         track("auth_copy_link", { app: inApp?.app || "webview", ok });
-        trackClick("copy", { ok });
+        trackClick("copy", { ok, open_tried: openTried });
         if (!mounted.current) return;
         setCopied(ok);
         setManualLink(ok ? "" : link);
@@ -288,11 +366,23 @@ export const GoogleAuth = ({ onSuccess, disabled = false }) => {
                         {inApp.app ? t("auth.inAppTitle", { app: inApp.app }) : t("auth.inAppTitleGeneric")}
                     </p>
                     <p className={style.inAppText}>{t(carry ? "auth.inAppText" : "auth.inAppTextFresh")}</p>
-                    {canOpen && !copyMode && (
+                    {canOpen && !copyMode && (exitMethod === "link" ? (
+                        // Instagram lets its own extbrowser link out only as a
+                        // link the person taps, and opens the phone's default
+                        // browser with it, so no «Safari» on it
+                        <a
+                            className={style.openBtn}
+                            href={browserExit(handoffUrl(), inApp)?.url}
+                            onClick={openInBrowser}
+                        >
+                            {t("auth.openInBrowser")}
+                        </a>
+                    ) : (
                         <button type="button" className={style.openBtn} onClick={openInBrowser}>
                             {t(inApp.os === "ios" ? "auth.openInSafari" : "auth.openInBrowser")}
                         </button>
-                    )}
+                    ))}
+                    {openTried && <p className={style.inAppStep} role="alert">{t("auth.openStuck")}</p>}
                     <button
                         type="button"
                         className={copyMode ? style.openBtn : style.copyBtn}
