@@ -10,7 +10,33 @@
   position: relative;
 }
 
+/* a swipe is the browser's own scrolling, one photo at a time */
+.strip {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  /* the last photo must not turn a swipe into «back» */
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.strip::-webkit-scrollbar {
+  display: none;
+}
+
+.slide {
+  position: relative;
+  flex: 0 0 100%;
+  height: 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
 .image {
+  display: block;
   width: 100%;
   height: 100%;
   border-radius: var(--radius-md);
