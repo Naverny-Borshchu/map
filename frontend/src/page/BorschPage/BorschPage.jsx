@@ -177,7 +177,8 @@ export const BorschPage=({ borschId: propId })=>{
             borshch is what you came to see. */}
         <div className={style.hero}>
             {borschOne.photo_urls?.length ? (
-              <FotoBorschGallary images={borschOne.photo_urls} height={"100%"}/>
+              /* keyed: the next borshch opens on its own first photo */
+              <FotoBorschGallary key={id} images={borschOne.photo_urls} height={"100%"}/>
             ) : (
               <div className={style.heroEmpty} aria-hidden="true" />
             )}
