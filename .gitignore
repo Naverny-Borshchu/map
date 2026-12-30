@@ -36,3 +36,4 @@ yarn-error.log*
 *.log
 *.bak
 *.tgz
+frontend/public/sitemap.xml
