@@ -27,6 +27,7 @@ import { AppProvider } from "./context/AppProvider";
 import { I18nProvider } from "./i18n";
 import { FilterUrlSync } from "./components/FilterUrlSync";
 import { PageviewTracker } from "./components/PageviewTracker";
+import { PageMeta } from "./components/PageMeta";
 import { EmptyState } from "./components/EmptyState";
 
 // «Стіл» (stage 2) is a screen most visitors of the map never open: its pages,
@@ -56,6 +57,7 @@ export default function App() {
           Так ми й втратили перегляди десктопних відвідувачів у день лончу:
           кліки приходили, $pageview — ні. */}
       <PageviewTracker />
+      <PageMeta />
       <Layout>              
           <FilterUrlSync />              
           <Routes>          

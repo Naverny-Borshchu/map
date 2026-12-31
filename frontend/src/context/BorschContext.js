@@ -8,6 +8,9 @@ const BorschContext = createContext();
 export const BorschProvider = ({ children }) => {
   const [borsch, setBorsch] = useState([]);
   const [loading, setLoading] = useState(true);
+  // API не відповів, і в borsch лежить запасний набір: «нема у списку» тоді
+  // не означає «нема на мапі».
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     loadBorschData();
@@ -26,9 +29,11 @@ export const BorschProvider = ({ children }) => {
   const loadBorschData = async () => {
     try {
       const apiBorsch = await borschAPI.getAll();
-      setBorsch(apiBorsch);      
+      setBorsch(apiBorsch);
+      setLoadFailed(false);
     } catch (error) {
       console.error('API error, falling back to local data:', error);
+      setLoadFailed(true);
       // Fallback: try localStorage, then JSON
       const stored = localStorage.getItem('borsch');
       if (stored) {
@@ -144,6 +149,7 @@ export const BorschProvider = ({ children }) => {
   const value = {
     borsch,
     loading,
+    loadFailed,
     getBorschById,
     getAllBorsch,
     getBorschByPlaceId,
