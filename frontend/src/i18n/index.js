@@ -10,12 +10,21 @@ const DEFAULT_LANG = 'uk';
    аудиторія й той самий контекст закладів. */
 const PREFERS_UK = /^(uk|ru|be)$/;
 
+/* Пошукові роботи. Googlebot відкриває мапу браузером з en-US не тому, що читає
+   англійською: мови він не має взагалі. З правилом нижче він бачив англійську
+   версію з «Synia Myska» замість «Синя Миска», і українською мапу в Google було не
+   знайти (перевірено «Test live URL» у Search Console 31.12.2026, NAV-275).
+   Без мови в запиті сайт показує мову за замовчуванням: рівно ту сторінку, яку
+   бачить людина з українським браузером. */
+const SEARCH_BOT = /googlebot|google-inspectiontool|googleother|bingbot|duckduckbot|applebot/i;
+
 export const getLanguage = () => {
   try {
     const saved = localStorage.getItem(LANG_KEY);
     if (saved && translations[saved]) return saved;
   } catch (e) { /* storage unavailable */ }
   try {
+    if (SEARCH_BOT.test(navigator.userAgent || '')) return DEFAULT_LANG;
     const nav = (navigator.language || '').slice(0, 2).toLowerCase();
     if (translations[nav]) return nav;
     if (PREFERS_UK.test(nav)) return DEFAULT_LANG;

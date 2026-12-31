@@ -52,6 +52,34 @@ test('сміття в localStorage ігнорується, а не ламає в
 });
 
 /**
+ * Googlebot приходить браузером з en-US і бачив англійську мапу з «Synia Myska»
+ * замість «Синя Миска». Мови він не має, тож отримує мову сайту за замовчуванням.
+ */
+describe('пошукові роботи бачать українську', () => {
+  const withAgent = (value, fn) => {
+    const own = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent');
+    Object.defineProperty(window.navigator, 'userAgent', { value, configurable: true });
+    try {
+      return withLocale('en-US', fn);
+    } finally {
+      if (own) Object.defineProperty(window.navigator, 'userAgent', own);
+      else delete window.navigator.userAgent;
+    }
+  };
+
+  it.each([
+    'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+    'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36 (compatible; Google-InspectionTool/1.0;)',
+    'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm) Chrome/116.0.1938.76 Safari/537.36',
+  ])('%s', (agent) => expect(withAgent(agent, getLanguage)).toBe('uk'));
+
+  it('людина з англійським браузером і далі отримує англійську', () => {
+    const chrome = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
+    expect(withAgent(chrome, getLanguage)).toBe('en');
+  });
+});
+
+/**
  * The borsch page printed a hardcoded English "Reviews" next to the count —
  * on the screen people land on from the map, to Ukrainian readers. Ukrainian
  * needs three forms, so a bare key would have read "3 відгуків".
