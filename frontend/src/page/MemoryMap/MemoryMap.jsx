@@ -41,12 +41,6 @@ export const MemoryMap = () => {
   const [toast, setToast] = useState('');
 
   useEffect(() => {
-    const before = document.title;
-    document.title = t('memory.metaTitle');
-    return () => { document.title = before; };
-  }, [t]);
-
-  useEffect(() => {
     track('memory_view', {
       pin: pinId || null,
       utm_source: search.get('utm_source') || null,
